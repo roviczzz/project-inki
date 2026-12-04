@@ -29,9 +29,8 @@ impl WindowSize {
         let [width, height] = round_positive_logical(raw)?;
         let min_w = MIN_WINDOW_SIZE[0] as u32;
         let min_h = MIN_WINDOW_SIZE[1] as u32;
-        ((min_w..=MAX_WINDOW_SIZE).contains(&width)
-            && (min_h..=MAX_WINDOW_SIZE).contains(&height))
-        .then_some(Self { width, height })
+        ((min_w..=MAX_WINDOW_SIZE).contains(&width) && (min_h..=MAX_WINDOW_SIZE).contains(&height))
+            .then_some(Self { width, height })
     }
 
     pub const fn to_logical(self) -> [f32; 2] {
@@ -144,7 +143,9 @@ impl UserPrefs {
             .default_zoom_percent
             .map(ZoomLevel::from_percent_clamped)
             .unwrap_or(defaults.default_zoom);
-        let window_size = stored.window_size.and_then(WindowSize::from_logical_clamped);
+        let window_size = stored
+            .window_size
+            .and_then(WindowSize::from_logical_clamped);
 
         Self {
             data_dir: data_dir.to_path_buf(),
@@ -218,7 +219,11 @@ impl UserPrefs {
     }
 }
 
-pub(super) fn save_export_dialog(default_name: &str, format: ExportFormat, content: &str) -> Result<bool, String> {
+pub(super) fn save_export_dialog(
+    default_name: &str,
+    format: ExportFormat,
+    content: &str,
+) -> Result<bool, String> {
     let spec = format.spec();
     let sanitized = sanitize_filename(default_name);
     let file_name = format!("{sanitized}.{}", spec.extension);
@@ -419,7 +424,11 @@ mod tests {
             [-0.0, 725.0],
             [1353.0, -10.0],
         ] {
-            assert_eq!(WindowSize::from_logical_clamped(invalid), None, "{invalid:?}");
+            assert_eq!(
+                WindowSize::from_logical_clamped(invalid),
+                None,
+                "{invalid:?}"
+            );
         }
     }
 
@@ -451,7 +460,11 @@ mod tests {
             [16_384.6, 725.0],
             [f32::MAX, 725.0],
         ] {
-            assert_eq!(WindowSize::from_normal_viewport(rejected), None, "{rejected:?}");
+            assert_eq!(
+                WindowSize::from_normal_viewport(rejected),
+                None,
+                "{rejected:?}"
+            );
         }
     }
 

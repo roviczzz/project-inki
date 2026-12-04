@@ -520,7 +520,11 @@ impl Notebook {
         res
     }
 
-    pub fn export_note(&mut self, id: &NoteId, format: ExportFormat) -> Result<String, ExportError> {
+    pub fn export_note(
+        &mut self,
+        id: &NoteId,
+        format: ExportFormat,
+    ) -> Result<String, ExportError> {
         self.flush()?;
         let note = self
             .notes
@@ -535,7 +539,11 @@ impl Notebook {
         transfer::format_all_notes(&self.notes, format)
     }
 
-    pub fn import_bytes(&mut self, filename: &str, bytes: &[u8]) -> Result<Vec<NoteId>, ImportError> {
+    pub fn import_bytes(
+        &mut self,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<NoteId>, ImportError> {
         let raw = std::str::from_utf8(bytes).map_err(|_| ImportError::InvalidUtf8)?;
         let _ = self.flush();
 
@@ -571,7 +579,11 @@ impl Notebook {
                 .unwrap_or_else(|| stem.to_string());
             let now = now_epoch_ms();
             let created = meta.as_ref().and_then(|m| m.created_at_ms).unwrap_or(now);
-            let updated = meta.as_ref().and_then(|m| m.updated_at_ms).unwrap_or(created).max(created);
+            let updated = meta
+                .as_ref()
+                .and_then(|m| m.updated_at_ms)
+                .unwrap_or(created)
+                .max(created);
             let id = NoteId::new_v4();
             let pos = self.notes.len();
             self.notes.push(Note {
@@ -661,7 +673,10 @@ pub fn default_data_dir() -> Result<std::path::PathBuf, StoreError> {
 }
 
 fn default_note_title() -> String {
-    let fmt = time::format_description::parse_borrowed::<2>("[month repr:short] [day padding:zero], [year]").ok();
+    let fmt = time::format_description::parse_borrowed::<2>(
+        "[month repr:short] [day padding:zero], [year]",
+    )
+    .ok();
     let date_part = time::OffsetDateTime::now_local()
         .ok()
         .and_then(|dt| fmt.as_ref().and_then(|f| dt.format(f).ok()))
@@ -710,7 +725,7 @@ mod tests {
         let html = doc.to_html();
         let from_html = RichDoc::from_html(&html);
         assert_eq!(
-            from_html.lines().get(0).copied(),
+            from_html.lines().first().copied(),
             Some(LineKind::TaskList { checked: true })
         );
         assert_eq!(from_html.lines().get(1).copied(), Some(LineKind::Divider));
@@ -720,7 +735,7 @@ mod tests {
         let md = doc.to_markdown();
         let (_, from_md) = RichDoc::from_markdown(&md);
         assert_eq!(
-            from_md.lines().get(0).copied(),
+            from_md.lines().first().copied(),
             Some(LineKind::TaskList { checked: true })
         );
         assert_eq!(from_md.lines().get(1).copied(), Some(LineKind::Divider));
@@ -747,7 +762,10 @@ mod tests {
         let reopened = Notebook::open(dir.path()).unwrap();
         assert_eq!(reopened.notes().len(), 1);
         assert_eq!(reopened.notes()[0].id(), &id);
-        assert_eq!(reopened.notes()[0].body().to_markdown(), "**Ship** native egui build");
+        assert_eq!(
+            reopened.notes()[0].body().to_markdown(),
+            "**Ship** native egui build"
+        );
 
         let legacy_json = br#"{
             "notes": [
@@ -766,7 +784,9 @@ mod tests {
 
         let imported = book.import_bytes("inki-notes.json", legacy_json).unwrap();
         assert_eq!(imported.len(), 1);
-        let md = book.export_note(&imported[0], ExportFormat::Markdown).unwrap();
+        let md = book
+            .export_note(&imported[0], ExportFormat::Markdown)
+            .unwrap();
         assert!(md.contains("title: \"Old Note\""));
         assert!(md.contains("Hello **Inki**"));
         let csv = book.export_all(ExportFormat::Csv).unwrap();

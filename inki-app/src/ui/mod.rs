@@ -8,7 +8,7 @@ mod sidebar;
 pub(crate) use platform::{UserPrefs, WindowSize};
 
 use crate::document::{LinkTarget, RichDoc};
-use crate::notebook::{ExportFormat, MoveDirection, Notebook, NoteId};
+use crate::notebook::{ExportFormat, MoveDirection, NoteId, Notebook};
 use crate::theme::{
     apply_theme, configure_egui, FontPreference, Palette, ThemeMode, ZoomLevel, ZoomOp, ZoomState,
 };
@@ -75,15 +75,16 @@ impl InkiApp {
         let initial_settings = prefs.settings();
         configure_egui(&cc.egui_ctx, initial_settings.appearance());
 
-        let logo_texture = image::load_from_memory(include_bytes!("../../assets/icons/favicon.png"))
-            .ok()
-            .map(|img| {
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                cc.egui_ctx
-                    .load_texture("inki-logo", color_image, egui::TextureOptions::LINEAR)
-            });
+        let logo_texture =
+            image::load_from_memory(include_bytes!("../../assets/icons/favicon.png"))
+                .ok()
+                .map(|img| {
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                    cc.egui_ctx
+                        .load_texture("inki-logo", color_image, egui::TextureOptions::LINEAR)
+                });
 
         Ok(Self {
             notebook,
@@ -247,7 +248,11 @@ impl InkiApp {
         editor_outcome
     }
 
-    fn update_setting(&mut self, ctx: &egui::Context, mutate: impl FnOnce(&mut platform::AppSettings)) {
+    fn update_setting(
+        &mut self,
+        ctx: &egui::Context,
+        mutate: impl FnOnce(&mut platform::AppSettings),
+    ) {
         let outcome = self.prefs.update(mutate);
         if outcome.appearance_changed {
             apply_theme(ctx, self.prefs.settings().appearance());
@@ -300,11 +305,13 @@ impl InkiApp {
                 }
             }
             UiCommand::ExportAll(format) => match self.notebook.export_all(format) {
-                Ok(content) => match platform::save_export_dialog("inki-notes-export", format, &content) {
-                    Ok(true) => self.status_banner = Some("Exported all notes.".to_string()),
-                    Ok(false) => {}
-                    Err(e) => self.status_banner = Some(format!("Export failed: {e}")),
-                },
+                Ok(content) => {
+                    match platform::save_export_dialog("inki-notes-export", format, &content) {
+                        Ok(true) => self.status_banner = Some("Exported all notes.".to_string()),
+                        Ok(false) => {}
+                        Err(e) => self.status_banner = Some(format!("Export failed: {e}")),
+                    }
+                }
                 Err(e) => self.status_banner = Some(format!("Export failed: {e}")),
             },
             UiCommand::ImportFileDialog => match platform::open_import_dialog() {
@@ -490,7 +497,10 @@ mod tests {
     }
 
     fn rect_of(w: f32, h: f32) -> Option<egui::Rect> {
-        Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h)))
+        Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(w, h),
+        ))
     }
 
     #[test]
@@ -500,7 +510,12 @@ mod tests {
         let mut app = test_app(dir.path(), ctx.zoom_factor());
 
         let _ = ctx.run(
-            raw_input_with_viewport(rect_of(1353.0, 725.0), Some(false), Some(false), Some(false)),
+            raw_input_with_viewport(
+                rect_of(1353.0, 725.0),
+                Some(false),
+                Some(false),
+                Some(false),
+            ),
             |ctx| app.sample_normal_window_size(ctx),
         );
         assert_eq!(app.last_normal_window_size, Some(WindowSize::DEFAULT));
@@ -544,9 +559,24 @@ mod tests {
         );
 
         for state in [
-            (rect_of(1920.0, 1080.0), Some(true), Some(false), Some(false)),
-            (rect_of(1920.0, 1080.0), Some(false), Some(true), Some(false)),
-            (rect_of(1920.0, 1080.0), Some(false), Some(false), Some(true)),
+            (
+                rect_of(1920.0, 1080.0),
+                Some(true),
+                Some(false),
+                Some(false),
+            ),
+            (
+                rect_of(1920.0, 1080.0),
+                Some(false),
+                Some(true),
+                Some(false),
+            ),
+            (
+                rect_of(1920.0, 1080.0),
+                Some(false),
+                Some(false),
+                Some(true),
+            ),
             (rect_of(0.0, 0.0), Some(false), Some(false), Some(false)),
             (rect_of(200.0, 200.0), Some(false), Some(false), Some(false)),
         ] {
@@ -565,7 +595,12 @@ mod tests {
         let mut app = test_app(dir.path(), ctx.zoom_factor());
 
         let _ = ctx.run(
-            raw_input_with_viewport(rect_of(1440.0, 900.0), Some(false), Some(false), Some(false)),
+            raw_input_with_viewport(
+                rect_of(1440.0, 900.0),
+                Some(false),
+                Some(false),
+                Some(false),
+            ),
             |ctx| app.sample_normal_window_size(ctx),
         );
         app.on_exit(None);
@@ -574,7 +609,10 @@ mod tests {
             width: 1440,
             height: 900,
         };
-        assert_eq!(UserPrefs::load(dir.path()).settings().window_size, Some(expected));
+        assert_eq!(
+            UserPrefs::load(dir.path()).settings().window_size,
+            Some(expected)
+        );
 
         let mut fresh_app = test_app(dir.path(), ctx.zoom_factor());
         assert_eq!(fresh_app.last_normal_window_size, None);

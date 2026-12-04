@@ -1,5 +1,7 @@
 use super::{geist_mono_family, title_family, Appearance, Palette, ThemeMode};
-use egui::{Color32, Context, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
+use egui::{
+    Color32, Context, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals,
+};
 
 /// Concentric corner-radius scale modeled on Ariakit `ak-frame`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +99,10 @@ impl ModalTransition {
 
     pub fn frame(&self, base: egui::Frame, fill: Color32, stroke: Stroke) -> egui::Frame {
         base.fill(fill.gamma_multiply(self.progress))
-            .stroke(Stroke::new(stroke.width, stroke.color.gamma_multiply(self.progress)))
+            .stroke(Stroke::new(
+                stroke.width,
+                stroke.color.gamma_multiply(self.progress),
+            ))
     }
 
     pub fn apply_content_opacity(&self, ui: &mut egui::Ui) {
@@ -124,7 +129,10 @@ pub fn rounded_checkbox(
             w.open.corner_radius,
         ]
     };
-    set_widget_corner_radius(&mut ui.visuals_mut().widgets, FrameScale::FLOOR.corner_radius());
+    set_widget_corner_radius(
+        &mut ui.visuals_mut().widgets,
+        FrameScale::FLOOR.corner_radius(),
+    );
     let resp = ui.checkbox(checked, label);
     let w = &mut ui.visuals_mut().widgets;
     w.noninteractive.corner_radius = prev[0];
@@ -248,14 +256,12 @@ pub(super) fn apply_visuals(ctx: &Context, appearance: Appearance) {
         } else {
             1.0 / 12.0
         };
-        style.text_styles.insert(
-            TextStyle::Heading,
-            FontId::new(22.0, title_family()),
-        );
-        style.text_styles.insert(
-            TextStyle::Body,
-            FontId::new(14.0, FontFamily::Proportional),
-        );
+        style
+            .text_styles
+            .insert(TextStyle::Heading, FontId::new(22.0, title_family()));
+        style
+            .text_styles
+            .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
         style.text_styles.insert(
             TextStyle::Button,
             FontId::new(13.0, FontFamily::Proportional),
@@ -264,10 +270,9 @@ pub(super) fn apply_visuals(ctx: &Context, appearance: Appearance) {
             TextStyle::Small,
             FontId::new(11.5, FontFamily::Proportional),
         );
-        style.text_styles.insert(
-            TextStyle::Monospace,
-            FontId::new(13.0, geist_mono_family()),
-        );
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, FontId::new(13.0, geist_mono_family()));
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
         style.spacing.interact_size = egui::vec2(28.0, 26.0);

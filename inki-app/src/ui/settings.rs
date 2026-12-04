@@ -1,8 +1,8 @@
 use super::platform::{AppSettings, UserPrefs};
 use super::UiCommand;
 use crate::theme::{
-    brand_family, clickable_cursor, paint_icon, rounded_checkbox, semibold_family,
-    FontPreference, FrameScale, Icon, ModalTransition, Palette, ThemeMode, ZoomLevel,
+    brand_family, clickable_cursor, paint_icon, rounded_checkbox, semibold_family, FontPreference,
+    FrameScale, Icon, ModalTransition, Palette, ThemeMode, ZoomLevel,
 };
 use crate::APP_ABOUT;
 use egui::{
@@ -127,7 +127,13 @@ const SETTINGS_CATALOG: &[SettingSpec] = &[
         section: SettingsSection::Appearance,
         title: "Reduce UI animations",
         description: "Minimize motion and transition timing across the interface.",
-        keywords: &["motion", "animations", "transitions", "reduced", "accessibility"],
+        keywords: &[
+            "motion",
+            "animations",
+            "transitions",
+            "reduced",
+            "accessibility",
+        ],
     },
     SettingSpec {
         id: SettingId::ShowRibbon,
@@ -155,7 +161,15 @@ const SETTINGS_CATALOG: &[SettingSpec] = &[
         section: SettingsSection::Storage,
         title: "Data Directory",
         description: "Location where notes and preferences are saved.",
-        keywords: &["data", "directory", "folder", "storage", "path", "explorer", "files"],
+        keywords: &[
+            "data",
+            "directory",
+            "folder",
+            "storage",
+            "path",
+            "explorer",
+            "files",
+        ],
     },
     SettingSpec {
         id: SettingId::AboutApp,
@@ -211,8 +225,7 @@ pub(super) fn show(
     logo_texture: Option<&egui::TextureHandle>,
     out_cmds: &mut Vec<UiCommand>,
 ) {
-    let Some(transition) =
-        ModalTransition::begin(ctx, Id::new("settings-modal-anim"), state.open)
+    let Some(transition) = ModalTransition::begin(ctx, Id::new("settings-modal-anim"), state.open)
     else {
         return;
     };
@@ -293,9 +306,7 @@ pub(super) fn show(
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Settings")
-                                    .size(16.0)
-                                    .family(brand_family()),
+                                RichText::new("Settings").size(16.0).family(brand_family()),
                             )
                             .selectable(false),
                         );
@@ -587,9 +598,9 @@ fn show_compact_nav_strip(
                     FontFamily::Proportional
                 },
             );
-            let preview = ui
-                .painter()
-                .layout_no_wrap(text.clone(), font.clone(), palette.foreground);
+            let preview =
+                ui.painter()
+                    .layout_no_wrap(text.clone(), font.clone(), palette.foreground);
             let pill_w = 24.0 + preview.size().x + 8.0;
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(pill_w, 26.0), Sense::click());
             let resp = clickable_cursor(resp);
@@ -782,7 +793,6 @@ fn render_setting(
         SettingId::ThemeMode => {
             render_dropdown_row(
                 ui,
-                "settings-theme-dropdown",
                 spec,
                 settings.theme_mode,
                 &ThemeMode::ALL,
@@ -794,7 +804,6 @@ fn render_setting(
         SettingId::DisplayFont => {
             render_dropdown_row(
                 ui,
-                "settings-font-dropdown",
                 spec,
                 settings.font_preference,
                 &FontPreference::ALL,
@@ -911,7 +920,6 @@ fn render_setting(
 
 fn render_dropdown_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
-    id_salt: &str,
     spec: &SettingSpec,
     current: T,
     options: &[T],
@@ -921,7 +929,7 @@ fn render_dropdown_row<T: Copy + PartialEq>(
 ) {
     let mut picked = current;
     let mut show_combo = |ui: &mut egui::Ui| {
-        egui::ComboBox::from_id_salt(id_salt)
+        egui::ComboBox::from_id_salt(("settings-dropdown", spec.title))
             .selected_text(label_of(current))
             .width(180.0)
             .show_ui(ui, |ui| {
@@ -1021,10 +1029,7 @@ mod tests {
             catalog_matches("line numbers"),
             vec![SettingId::LineNumbers]
         );
-        assert_eq!(
-            catalog_matches("EDITOR ZOOM"),
-            vec![SettingId::DefaultZoom]
-        );
+        assert_eq!(catalog_matches("EDITOR ZOOM"), vec![SettingId::DefaultZoom]);
         assert!(catalog_matches("nonexistent-setting-xyz").is_empty());
     }
 
@@ -1241,8 +1246,12 @@ mod tests {
                 })
                 .collect();
         }
-        assert!(rendered_texts.iter().any(|t| t == ThemeMode::default().label()));
-        assert!(rendered_texts.iter().any(|t| t == FontPreference::default().label()));
+        assert!(rendered_texts
+            .iter()
+            .any(|t| t == ThemeMode::default().label()));
+        assert!(rendered_texts
+            .iter()
+            .any(|t| t == FontPreference::default().label()));
         assert_eq!(ThemeMode::ALL, [ThemeMode::Light, ThemeMode::Dark]);
         assert_eq!(
             FontPreference::ALL,

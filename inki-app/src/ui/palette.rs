@@ -1,6 +1,8 @@
 use super::{platform::AppSettings, UiCommand};
-use crate::notebook::{ExportFormat, Notebook, NoteId};
-use crate::theme::{clickable_cursor, mod_key, FontPreference, ModalTransition, Palette, ThemeMode};
+use crate::notebook::{ExportFormat, NoteId, Notebook};
+use crate::theme::{
+    clickable_cursor, mod_key, FontPreference, ModalTransition, Palette, ThemeMode,
+};
 use egui::{Align2, Color32, CornerRadius, Key, RichText, Sense, Stroke};
 
 #[derive(Default)]
@@ -130,40 +132,52 @@ pub(super) fn show(
             ui.separator();
             ui.add_space(4.0);
 
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                if items.is_empty() {
-                    ui.label(RichText::new("No matching commands or notes.").color(palette.muted_foreground));
-                    return;
-                }
-                for (idx, item) in items.iter().enumerate() {
-                    let is_sel = idx == state.selected_idx;
-                    let fill = if is_sel { palette.accent } else { Color32::TRANSPARENT };
-                    let row = clickable_cursor(
-                        egui::Frame::NONE
-                            .fill(fill)
-                            .corner_radius(6.0)
-                            .inner_margin(egui::Margin::symmetric(8, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&item.title).strong());
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(&item.subtitle)
-                                                .small()
-                                                .color(palette.muted_foreground),
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    if items.is_empty() {
+                        ui.label(
+                            RichText::new("No matching commands or notes.")
+                                .color(palette.muted_foreground),
+                        );
+                        return;
+                    }
+                    for (idx, item) in items.iter().enumerate() {
+                        let is_sel = idx == state.selected_idx;
+                        let fill = if is_sel {
+                            palette.accent
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let row = clickable_cursor(
+                            egui::Frame::NONE
+                                .fill(fill)
+                                .corner_radius(6.0)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&item.title).strong());
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(&item.subtitle)
+                                                        .small()
+                                                        .color(palette.muted_foreground),
+                                                );
+                                            },
                                         );
                                     });
-                                });
-                            })
-                            .response
-                            .interact(egui::Sense::click()),
-                    );
-                    if transition.interactive && row.clicked() {
-                        trigger_idx = Some(idx);
+                                })
+                                .response
+                                .interact(egui::Sense::click()),
+                        );
+                        if transition.interactive && row.clicked() {
+                            trigger_idx = Some(idx);
+                        }
                     }
-                }
-            });
+                });
         });
 
     if let Some(idx) = trigger_idx {
@@ -208,14 +222,24 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
             command: UiCommand::SetFontPreference(FontPreference::Auto),
         },
         PaletteItem {
-            title: format!("Display Font: {}", FontPreference::Fixed(crate::theme::DisplayFont::JetBrainsMono).label()),
+            title: format!(
+                "Display Font: {}",
+                FontPreference::Fixed(crate::theme::DisplayFont::JetBrainsMono).label()
+            ),
             subtitle: "Font".to_string(),
-            command: UiCommand::SetFontPreference(FontPreference::Fixed(crate::theme::DisplayFont::JetBrainsMono)),
+            command: UiCommand::SetFontPreference(FontPreference::Fixed(
+                crate::theme::DisplayFont::JetBrainsMono,
+            )),
         },
         PaletteItem {
-            title: format!("Display Font: {}", FontPreference::Fixed(crate::theme::DisplayFont::Geist).label()),
+            title: format!(
+                "Display Font: {}",
+                FontPreference::Fixed(crate::theme::DisplayFont::Geist).label()
+            ),
             subtitle: "Font".to_string(),
-            command: UiCommand::SetFontPreference(FontPreference::Fixed(crate::theme::DisplayFont::Geist)),
+            command: UiCommand::SetFontPreference(FontPreference::Fixed(
+                crate::theme::DisplayFont::Geist,
+            )),
         },
         PaletteItem {
             title: if settings.line_numbers {

@@ -538,9 +538,17 @@ mod tests {
         });
 
         let fonts = build_font_definitions();
-        for name in ["geist-regular", "geist-semibold", "geist-bold", "geist-mono"] {
+        for name in [
+            "geist-regular",
+            "geist-semibold",
+            "geist-bold",
+            "geist-mono",
+        ] {
             let tweak = fonts.font_data[name].tweak;
-            assert!((tweak.y_offset_factor - 0.02).abs() < 1e-6, "{name} tweak mismatch");
+            assert!(
+                (tweak.y_offset_factor - 0.02).abs() < 1e-6,
+                "{name} tweak mismatch"
+            );
         }
         for name in ["jetbrains-mono-regular", "jetbrains-mono-bold"] {
             assert_eq!(fonts.font_data[name].tweak, egui::FontTweak::default());

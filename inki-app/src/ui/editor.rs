@@ -4,7 +4,7 @@ use super::{
     UiCommand,
 };
 use crate::document::{FormatCommand, InlineMarks, LineKind, LinkTarget};
-use crate::notebook::{ExportFormat, LabelId, Notebook, NoteId};
+use crate::notebook::{ExportFormat, LabelId, NoteId, Notebook};
 use crate::theme::{
     icon_button, icon_menu_button, icon_menu_row, mod_key, FontPreference, FrameScale, Icon,
     Palette, ZoomLevel, ZoomOp, ZoomState,
@@ -264,9 +264,10 @@ pub(super) fn show(
         state.link_dialog = LinkDialogState::default();
     }
 
-    let sel_format = notebook
-        .selected()
-        .map(|n| n.body().selection_format_state(state.last_selection.clone()));
+    let sel_format = notebook.selected().map(|n| {
+        n.body()
+            .selection_format_state(state.last_selection.clone())
+    });
     let display_font = notebook
         .selected()
         .map(|n| font_preference.resolve(n.format()))
@@ -424,11 +425,8 @@ pub(super) fn show(
                             Stroke::new(1.0_f32, color),
                             egui::StrokeKind::Inside,
                         );
-                        ui.painter().galley(
-                            rect.min + egui::vec2(8.0, 2.0),
-                            galley,
-                            color,
-                        );
+                        ui.painter()
+                            .galley(rect.min + egui::vec2(8.0, 2.0), galley, color);
                     }
                 });
             }
@@ -503,11 +501,7 @@ pub(super) fn show(
                                 .fill(palette.muted)
                                 .stroke(Stroke::new(1.0_f32, palette.border))
                                 .corner_radius(6.0);
-                                if ui
-                                    .add(btn)
-                                    .on_hover_text(link.target.as_str())
-                                    .clicked()
-                                {
+                                if ui.add(btn).on_hover_text(link.target.as_str()).clicked() {
                                     out_cmds.push(UiCommand::OpenTarget(link.target.clone()));
                                 }
                                 let _ = idx;
@@ -534,8 +528,7 @@ pub(super) fn show(
                     .iter()
                     .filter(|s| s.context_group == Some(group))
                 {
-                    let is_active =
-                        is_action_active(spec.action, sel_format, state.pending_marks);
+                    let is_active = is_action_active(spec.action, sel_format, state.pending_marks);
                     let shortcut_text = spec.shortcut.map(|s| format!("{}+{s}", mod_key()));
                     if icon_menu_row(
                         ui,
@@ -639,8 +632,7 @@ fn show_formatting_ribbon(
             palette,
             |ui| {
                 for spec in EDITOR_ACTION_SPECS.iter().filter(|s| s.in_overflow) {
-                    let is_active =
-                        is_action_active(spec.action, sel_format, state.pending_marks);
+                    let is_active = is_action_active(spec.action, sel_format, state.pending_marks);
                     if icon_menu_row(ui, spec.icon, spec.label, None, is_active, palette).clicked()
                     {
                         *pending_action = Some(spec.action);
@@ -717,10 +709,10 @@ fn show_selection_floating_bar(
     let screen = ctx.screen_rect();
     let est_w = 320.0;
     let bar_h = 36.0;
-    let x = sel_rect
-        .min
-        .x
-        .clamp(screen.min.x + 8.0, (screen.max.x - est_w - 8.0).max(screen.min.x + 8.0));
+    let x = sel_rect.min.x.clamp(
+        screen.min.x + 8.0,
+        (screen.max.x - est_w - 8.0).max(screen.min.x + 8.0),
+    );
     let y = if sel_rect.min.y - bar_h - 8.0 >= screen.min.y + 8.0 {
         sel_rect.min.y - bar_h - 8.0
     } else {
@@ -741,8 +733,7 @@ fn show_selection_floating_bar(
                         for spec in EDITOR_ACTION_SPECS.iter().filter(|s| s.in_selection_bar) {
                             let is_active =
                                 is_action_active(spec.action, sel_format, pending_marks);
-                            if icon_button(ui, spec.icon, spec.label, is_active, palette)
-                                .clicked()
+                            if icon_button(ui, spec.icon, spec.label, is_active, palette).clicked()
                             {
                                 *pending_action = Some(spec.action);
                                 state.pending_restore_selection =
@@ -1096,8 +1087,12 @@ mod tests {
 
     #[test]
     fn prose_column_clamps_to_narrow_panel_and_expands_vertically_in_scroll_area() {
-        let (narrow_inner, narrow_min, narrow_out) =
-            run_editor_frame(400.0, 600.0, 100, "Narrow pane body text wraps without overflow.");
+        let (narrow_inner, narrow_min, narrow_out) = run_editor_frame(
+            400.0,
+            600.0,
+            100,
+            "Narrow pane body text wraps without overflow.",
+        );
         let narrow_body = narrow_out.body_editor_rect.expect("narrow body rect");
         assert!(
             narrow_min.max.x <= narrow_inner.max.x + 1.0,

@@ -28,11 +28,31 @@ impl ExportFormat {
 
     pub const fn spec(self) -> ExportSpec {
         match self {
-            Self::Markdown => ExportSpec { format: self, extension: "md", filter_name: "Markdown" },
-            Self::Html => ExportSpec { format: self, extension: "html", filter_name: "HTML" },
-            Self::PlainText => ExportSpec { format: self, extension: "txt", filter_name: "Plain Text" },
-            Self::Json => ExportSpec { format: self, extension: "json", filter_name: "JSON" },
-            Self::Csv => ExportSpec { format: self, extension: "csv", filter_name: "CSV" },
+            Self::Markdown => ExportSpec {
+                format: self,
+                extension: "md",
+                filter_name: "Markdown",
+            },
+            Self::Html => ExportSpec {
+                format: self,
+                extension: "html",
+                filter_name: "HTML",
+            },
+            Self::PlainText => ExportSpec {
+                format: self,
+                extension: "txt",
+                filter_name: "Plain Text",
+            },
+            Self::Json => ExportSpec {
+                format: self,
+                extension: "json",
+                filter_name: "JSON",
+            },
+            Self::Csv => ExportSpec {
+                format: self,
+                extension: "csv",
+                filter_name: "CSV",
+            },
         }
     }
 
@@ -90,18 +110,21 @@ pub(super) fn format_single_note(note: &Note, format: ExportFormat) -> Result<St
                 "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{escaped_title}</title>\n</head>\n<body>\n<h1>{escaped_title}</h1>\n{body_html}\n</body>\n</html>"
             ))
         }
-        ExportFormat::PlainText => {
-            Ok(format!("{}\n\n{}", note.title(), note.body().to_plain_text()))
-        }
-        ExportFormat::Json => {
-            super::wire::serialize_notes_json(std::slice::from_ref(note))
-                .map_err(ExportError::SerializeFailed)
-        }
+        ExportFormat::PlainText => Ok(format!(
+            "{}\n\n{}",
+            note.title(),
+            note.body().to_plain_text()
+        )),
+        ExportFormat::Json => super::wire::serialize_notes_json(std::slice::from_ref(note))
+            .map_err(ExportError::SerializeFailed),
         ExportFormat::Csv => Ok(format_csv(std::slice::from_ref(note))),
     }
 }
 
-pub(super) fn format_all_notes(notes: &[Note], format: ExportFormat) -> Result<String, ExportError> {
+pub(super) fn format_all_notes(
+    notes: &[Note],
+    format: ExportFormat,
+) -> Result<String, ExportError> {
     match format {
         ExportFormat::Json => {
             super::wire::serialize_notes_json(notes).map_err(ExportError::SerializeFailed)

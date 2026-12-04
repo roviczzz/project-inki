@@ -287,10 +287,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, color: Color32, icon: Ico
             for i in 0..8 {
                 let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
                 let (sin, cos) = angle.sin_cos();
-                painter.line_segment(
-                    [pt(cos * 4.8, sin * 4.8), pt(cos * 6.6, sin * 6.6)],
-                    stroke,
-                );
+                painter.line_segment([pt(cos * 4.8, sin * 4.8), pt(cos * 6.6, sin * 6.6)], stroke);
             }
         }
         Icon::ThemeMoon => {
@@ -341,12 +338,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, color: Color32, icon: Ico
             painter.line_segment([pt(-0.5, 0.5), pt(-1.2, 1.8)], stroke);
         }
         Icon::Import => {
-            let tray = vec![
-                pt(-5.5, 1.8),
-                pt(-5.5, 5.2),
-                pt(5.5, 5.2),
-                pt(5.5, 1.8),
-            ];
+            let tray = vec![pt(-5.5, 1.8), pt(-5.5, 5.2), pt(5.5, 5.2), pt(5.5, 1.8)];
             painter.add(PathShape::line(tray, stroke));
             painter.line_segment([pt(0.0, -5.5), pt(0.0, 2.2)], stroke);
             painter.add(PathShape::line(
@@ -355,12 +347,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, color: Color32, icon: Ico
             ));
         }
         Icon::Export => {
-            let tray = vec![
-                pt(-5.5, 1.8),
-                pt(-5.5, 5.2),
-                pt(5.5, 5.2),
-                pt(5.5, 1.8),
-            ];
+            let tray = vec![pt(-5.5, 1.8), pt(-5.5, 5.2), pt(5.5, 5.2), pt(5.5, 1.8)];
             painter.add(PathShape::line(tray, stroke));
             painter.line_segment([pt(0.0, 2.2), pt(0.0, -5.5)], stroke);
             painter.add(PathShape::line(
@@ -509,11 +496,23 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, color: Color32, icon: Ico
         }
         Icon::Link => {
             painter.add(PathShape::line(
-                vec![pt(-1.0, -3.2), pt(-4.2, -3.2), pt(-5.5, 0.0), pt(-4.2, 3.2), pt(-1.0, 3.2)],
+                vec![
+                    pt(-1.0, -3.2),
+                    pt(-4.2, -3.2),
+                    pt(-5.5, 0.0),
+                    pt(-4.2, 3.2),
+                    pt(-1.0, 3.2),
+                ],
                 stroke,
             ));
             painter.add(PathShape::line(
-                vec![pt(1.0, -3.2), pt(4.2, -3.2), pt(5.5, 0.0), pt(4.2, 3.2), pt(1.0, 3.2)],
+                vec![
+                    pt(1.0, -3.2),
+                    pt(4.2, -3.2),
+                    pt(5.5, 0.0),
+                    pt(4.2, 3.2),
+                    pt(1.0, 3.2),
+                ],
                 stroke,
             ));
             painter.line_segment([pt(-2.5, 0.0), pt(2.5, 0.0)], stroke);

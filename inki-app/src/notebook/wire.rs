@@ -81,7 +81,8 @@ impl Store {
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         WriterMsg::Write { payload, ack } => {
-                            let res = write_atomic(&worker_path, &payload).map_err(|e| e.to_string());
+                            let res =
+                                write_atomic(&worker_path, &payload).map_err(|e| e.to_string());
                             if let Some(reply) = ack {
                                 let _ = reply.send(res);
                             } else {
@@ -111,7 +112,11 @@ impl Store {
         let _ = self.tx.send(WriterMsg::Write { payload, ack: None });
     }
 
-    pub(super) fn write_sync(&mut self, notes: &[Note], selected: Option<&NoteId>) -> Result<(), StoreError> {
+    pub(super) fn write_sync(
+        &mut self,
+        notes: &[Note],
+        selected: Option<&NoteId>,
+    ) -> Result<(), StoreError> {
         let payload = to_stored_notebook(notes, selected);
         let (ack_tx, ack_rx) = mpsc::channel();
         self.tx
@@ -128,7 +133,9 @@ impl Store {
                 Ok(())
             }
             Ok(Err(msg)) => Err(StoreError::Io(std::io::Error::other(msg))),
-            Err(_) => Err(StoreError::Io(std::io::Error::other("writer thread dropped"))),
+            Err(_) => Err(StoreError::Io(std::io::Error::other(
+                "writer thread dropped",
+            ))),
         }
     }
 
@@ -150,7 +157,9 @@ impl Store {
     }
 
     pub(super) fn check_external_update(&mut self) -> Option<(Vec<Note>, Option<NoteId>)> {
-        let mtime = fs::metadata(&self.notes_path).and_then(|m| m.modified()).ok()?;
+        let mtime = fs::metadata(&self.notes_path)
+            .and_then(|m| m.modified())
+            .ok()?;
         if Some(mtime) == self.last_known_mtime {
             return None;
         }
@@ -172,8 +181,8 @@ impl Drop for Store {
 fn write_atomic(target: &Path, payload: &StoredNotebook) -> std::io::Result<Option<SystemTime>> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     let tmp_path = parent.join(".notes.json.tmp");
-    let json = serde_json::to_string_pretty(payload)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let json =
+        serde_json::to_string_pretty(payload).map_err(|e| std::io::Error::other(e.to_string()))?;
 
     {
         let mut file = fs::File::create(&tmp_path)?;
@@ -201,7 +210,11 @@ fn to_stored_note(n: &Note) -> StoredNote {
         created_at: n.created_at_ms(),
         updated_at: n.updated_at_ms(),
         position: n.position(),
-        labels: n.labels().iter().map(|l| l.meta().wire_key.to_string()).collect(),
+        labels: n
+            .labels()
+            .iter()
+            .map(|l| l.meta().wire_key.to_string())
+            .collect(),
         format: Some(n.format().wire_key().to_string()),
     }
 }
@@ -244,15 +257,18 @@ fn sanitize_notes(raw_notes: Vec<StoredNote>) -> Vec<Note> {
     let now = super::now_epoch_ms();
     let mut notes: Vec<Note> = raw_notes
         .into_iter()
-        .enumerate()
-        .map(|(idx, sn)| {
+        .map(|sn| {
             let id = NoteId::parse(&sn.id).unwrap_or_else(NoteId::new_v4);
             let title = if sn.title.trim().is_empty() {
                 "Untitled Note".to_string()
             } else {
                 sn.title
             };
-            let created = if sn.created_at == 0 { now } else { sn.created_at };
+            let created = if sn.created_at == 0 {
+                now
+            } else {
+                sn.created_at
+            };
             let updated = sn.updated_at.max(created);
             let mut labels = Vec::new();
             for raw_label in sn.labels {
@@ -274,7 +290,7 @@ fn sanitize_notes(raw_notes: Vec<StoredNote>) -> Vec<Note> {
                 format,
                 created,
                 updated,
-                sn.position.min(usize::MAX - 1).max(0) + (idx * 0),
+                sn.position.min(usize::MAX - 1),
                 labels,
             )
         })

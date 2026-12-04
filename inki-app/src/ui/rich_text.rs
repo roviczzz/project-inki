@@ -177,9 +177,7 @@ pub(super) fn show_rich_editor(
     ui.advance_cursor_after_rect(full_rect);
 
     let RichTextBridge {
-        doc,
-        pending_marks,
-        ..
+        doc, pending_marks, ..
     } = bridge;
 
     if let Some(pos) = undo_cursor {
@@ -193,10 +191,10 @@ pub(super) fn show_rich_editor(
     } else if let Some(ref restore) = view.restore_selection {
         let s = restore.start.min(doc.char_len());
         let e = restore.end.min(doc.char_len());
-        output.state.cursor.set_char_range(Some(CCursorRange::two(
-            CCursor::new(s),
-            CCursor::new(e),
-        )));
+        output
+            .state
+            .cursor
+            .set_char_range(Some(CCursorRange::two(CCursor::new(s), CCursor::new(e))));
         output.state.store(ui.ctx(), edit_id);
         if view.focus_editor {
             output.response.request_focus();
@@ -220,7 +218,10 @@ pub(super) fn show_rich_editor(
     let metrics = collect_line_metrics(doc, &output.galley, output.galley_pos, scale);
     let tab_advance_px = {
         let space_w = ui.fonts(|f| {
-            f.glyph_width(&FontId::new(15.0 * scale, display_font.regular_family()), ' ')
+            f.glyph_width(
+                &FontId::new(15.0 * scale, display_font.regular_family()),
+                ' ',
+            )
         });
         (space_w * 4.0).max(12.0 * scale)
     };
@@ -352,9 +353,14 @@ fn build_layout_job_from_parts(
     for (line_idx, line_str) in text.split('\n').enumerate() {
         let kind = lines.get(line_idx).copied().unwrap_or(LineKind::Body);
         let (base_size, color, extra_bold, is_heading, is_code_block, leading_indent) = match kind {
-            LineKind::Heading(HeadingLevel::H1) => {
-                (H1_BASE_SIZE * scale, palette.foreground, true, true, false, 0.0)
-            }
+            LineKind::Heading(HeadingLevel::H1) => (
+                H1_BASE_SIZE * scale,
+                palette.foreground,
+                true,
+                true,
+                false,
+                0.0,
+            ),
             LineKind::Heading(HeadingLevel::H2) => {
                 (21.0 * scale, palette.foreground, true, true, false, 0.0)
             }
@@ -369,11 +375,30 @@ fn build_layout_job_from_parts(
                 false,
                 14.0 * scale,
             ),
-            LineKind::CodeBlock => (14.0 * scale, palette.foreground, false, false, true, 8.0 * scale),
-            LineKind::BulletList | LineKind::NumberedList | LineKind::TaskList { .. } => {
-                (15.0 * scale, palette.foreground, false, false, false, 22.0 * scale)
-            }
-            LineKind::Divider => (12.0 * scale, palette.muted_foreground, false, false, false, 0.0),
+            LineKind::CodeBlock => (
+                14.0 * scale,
+                palette.foreground,
+                false,
+                false,
+                true,
+                8.0 * scale,
+            ),
+            LineKind::BulletList | LineKind::NumberedList | LineKind::TaskList { .. } => (
+                15.0 * scale,
+                palette.foreground,
+                false,
+                false,
+                false,
+                22.0 * scale,
+            ),
+            LineKind::Divider => (
+                12.0 * scale,
+                palette.muted_foreground,
+                false,
+                false,
+                false,
+                0.0,
+            ),
             LineKind::Body => (15.0 * scale, palette.foreground, false, false, false, 0.0),
         };
 
@@ -562,8 +587,8 @@ fn collect_line_metrics(
     let mut row_spans: Vec<(usize, usize, Rect)> = Vec::with_capacity(galley.rows.len());
     let mut row_char_pos = 0usize;
     for placed_row in &galley.rows {
-        let row_chars = placed_row.char_count_excluding_newline()
-            + usize::from(placed_row.ends_with_newline);
+        let row_chars =
+            placed_row.char_count_excluding_newline() + usize::from(placed_row.ends_with_newline);
         let rect = placed_row.rect.translate(origin.to_vec2());
         row_spans.push((row_char_pos, row_char_pos + row_chars, rect));
         row_char_pos += row_chars;
@@ -661,7 +686,10 @@ fn paint_block_decorations(
             LineKind::Blockquote => {
                 let x = origin.x + 2.0 * scale;
                 painter.line_segment(
-                    [egui::pos2(x, line.min_y + 2.0), egui::pos2(x, line.max_y - 2.0)],
+                    [
+                        egui::pos2(x, line.min_y + 2.0),
+                        egui::pos2(x, line.max_y - 2.0),
+                    ],
                     Stroke::new(3.0 * scale, palette.ring),
                 );
             }
@@ -730,7 +758,10 @@ fn paint_block_decorations(
             LineKind::Divider => {
                 let y = line.first_row_text_center_y;
                 painter.line_segment(
-                    [Pos2::new(origin.x, y), Pos2::new(editor_rect.max.x - 8.0, y)],
+                    [
+                        Pos2::new(origin.x, y),
+                        Pos2::new(editor_rect.max.x - 8.0, y),
+                    ],
                     Stroke::new(1.5_f32, palette.border),
                 );
             }
@@ -786,12 +817,7 @@ struct IndentGuideLayout {
 }
 
 impl IndentGuideLayout {
-    fn compute(
-        lines: &[&str],
-        metrics: &[LineMetric],
-        origin_x: f32,
-        tab_advance_px: f32,
-    ) -> Self {
+    fn compute(lines: &[&str], metrics: &[LineMetric], origin_x: f32, tab_advance_px: f32) -> Self {
         let count = lines.len().min(metrics.len());
         if count == 0 || tab_advance_px <= 0.0 {
             return Self::default();
@@ -905,7 +931,14 @@ mod tests {
 
     #[test]
     fn indent_guides_bridge_blank_lines_and_coalesce() {
-        let lines = ["root", "\tchild1", "", "        grandchild", "\tchild2", "end"];
+        let lines = [
+            "root",
+            "\tchild1",
+            "",
+            "        grandchild",
+            "\tchild2",
+            "end",
+        ];
         let metrics = [
             fake_metric(0.0, 20.0),
             fake_metric(20.0, 40.0),
@@ -941,18 +974,33 @@ mod tests {
         assert_eq!(font.size, 26.0 * zoom.scale());
         assert_eq!(font.family, DisplayFont::Geist.bold_family());
 
-        let mono_font = h1_font_id(ZoomLevel::from_percent_clamped(100), DisplayFont::JetBrainsMono);
+        let mono_font = h1_font_id(
+            ZoomLevel::from_percent_clamped(100),
+            DisplayFont::JetBrainsMono,
+        );
         assert_eq!(mono_font.size, 26.0);
         assert_eq!(mono_font.family, DisplayFont::JetBrainsMono.bold_family());
 
-        assert_eq!(heading_text_color(&Palette::for_mode(ThemeMode::Dark)), Color32::WHITE);
-        assert_eq!(heading_text_color(&Palette::for_mode(ThemeMode::Light)), Color32::BLACK);
+        assert_eq!(
+            heading_text_color(&Palette::for_mode(ThemeMode::Dark)),
+            Color32::WHITE
+        );
+        assert_eq!(
+            heading_text_color(&Palette::for_mode(ThemeMode::Light)),
+            Color32::BLACK
+        );
     }
 
     #[test]
     fn line_height_for_uses_variant_b_ratios_for_geist_and_keeps_mono() {
-        assert_eq!(line_height_for(15.0, false, DisplayFont::Geist), Some(15.0 * 1.48));
-        assert_eq!(line_height_for(26.0, true, DisplayFont::Geist), Some(26.0 * 1.30));
+        assert_eq!(
+            line_height_for(15.0, false, DisplayFont::Geist),
+            Some(15.0 * 1.48)
+        );
+        assert_eq!(
+            line_height_for(26.0, true, DisplayFont::Geist),
+            Some(26.0 * 1.30)
+        );
         assert_eq!(
             line_height_for(15.0, false, DisplayFont::JetBrainsMono),
             Some(15.0 * 1.55)

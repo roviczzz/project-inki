@@ -1,4 +1,6 @@
-use super::{HeadingLevel, InlineMarks, LineKind, LinkRun, LinkTarget, MarkRun, MarkdownMeta, RichDoc};
+use super::{
+    HeadingLevel, InlineMarks, LineKind, LinkRun, LinkTarget, MarkRun, MarkdownMeta, RichDoc,
+};
 use pulldown_cmark::{Event, HeadingLevel as MdHeading, Options, Parser, Tag, TagEnd};
 
 /// Parses Markdown with optional YAML frontmatter into metadata and `RichDoc`.
@@ -45,20 +47,44 @@ pub(super) fn parse_markdown(raw_md: &str) -> (Option<MarkdownMeta>, RichDoc) {
                         MdHeading::H2 => LineKind::Heading(HeadingLevel::H2),
                         _ => LineKind::Heading(HeadingLevel::H3),
                     };
-                    push_line(&mut text, &mut lines, &mut char_pos, block_kind, &mut line_started);
+                    push_line(
+                        &mut text,
+                        &mut lines,
+                        &mut char_pos,
+                        block_kind,
+                        &mut line_started,
+                    );
                 }
                 Tag::Paragraph => {
                     if block_kind == LineKind::Body && list_stack.is_empty() {
-                        push_line(&mut text, &mut lines, &mut char_pos, LineKind::Body, &mut line_started);
+                        push_line(
+                            &mut text,
+                            &mut lines,
+                            &mut char_pos,
+                            LineKind::Body,
+                            &mut line_started,
+                        );
                     }
                 }
                 Tag::BlockQuote(_) => {
                     block_kind = LineKind::Blockquote;
-                    push_line(&mut text, &mut lines, &mut char_pos, LineKind::Blockquote, &mut line_started);
+                    push_line(
+                        &mut text,
+                        &mut lines,
+                        &mut char_pos,
+                        LineKind::Blockquote,
+                        &mut line_started,
+                    );
                 }
                 Tag::CodeBlock(_) => {
                     block_kind = LineKind::CodeBlock;
-                    push_line(&mut text, &mut lines, &mut char_pos, LineKind::CodeBlock, &mut line_started);
+                    push_line(
+                        &mut text,
+                        &mut lines,
+                        &mut char_pos,
+                        LineKind::CodeBlock,
+                        &mut line_started,
+                    );
                 }
                 Tag::List(Some(_)) => list_stack.push(LineKind::NumberedList),
                 Tag::List(None) => list_stack.push(LineKind::BulletList),
@@ -71,12 +97,12 @@ pub(super) fn parse_markdown(raw_md: &str) -> (Option<MarkdownMeta>, RichDoc) {
                 Tag::Emphasis => active_marks = active_marks.with(InlineMarks::ITALIC),
                 Tag::Strikethrough => active_marks = active_marks.with(InlineMarks::STRIKETHROUGH),
                 Tag::Link { dest_url, .. } => {
-                    active_link = LinkTarget::from_wire(dest_url.as_ref(), false)
-                        .map(|t| (char_pos, t));
+                    active_link =
+                        LinkTarget::from_wire(dest_url.as_ref(), false).map(|t| (char_pos, t));
                 }
                 Tag::Image { dest_url, .. } => {
-                    active_link = LinkTarget::from_wire(dest_url.as_ref(), true)
-                        .map(|t| (char_pos, t));
+                    active_link =
+                        LinkTarget::from_wire(dest_url.as_ref(), true).map(|t| (char_pos, t));
                 }
                 _ => {}
             },
@@ -90,7 +116,9 @@ pub(super) fn parse_markdown(raw_md: &str) -> (Option<MarkdownMeta>, RichDoc) {
                 }
                 TagEnd::Strong => active_marks = active_marks.without(InlineMarks::BOLD),
                 TagEnd::Emphasis => active_marks = active_marks.without(InlineMarks::ITALIC),
-                TagEnd::Strikethrough => active_marks = active_marks.without(InlineMarks::STRIKETHROUGH),
+                TagEnd::Strikethrough => {
+                    active_marks = active_marks.without(InlineMarks::STRIKETHROUGH)
+                }
                 TagEnd::Link | TagEnd::Image => {
                     if let Some((start, target)) = active_link.take() {
                         if start < char_pos {
@@ -110,7 +138,13 @@ pub(super) fn parse_markdown(raw_md: &str) -> (Option<MarkdownMeta>, RichDoc) {
                 block_kind = LineKind::TaskList { checked };
             }
             Event::Rule => {
-                push_line(&mut text, &mut lines, &mut char_pos, LineKind::Divider, &mut line_started);
+                push_line(
+                    &mut text,
+                    &mut lines,
+                    &mut char_pos,
+                    LineKind::Divider,
+                    &mut line_started,
+                );
                 block_kind = LineKind::Body;
             }
             Event::Text(s) => {
@@ -173,7 +207,10 @@ pub(super) fn parse_markdown(raw_md: &str) -> (Option<MarkdownMeta>, RichDoc) {
     if lines.is_empty() {
         lines.push(LineKind::Body);
     }
-    (meta, RichDoc::from_parts_with_links(text, lines, marks, links))
+    (
+        meta,
+        RichDoc::from_parts_with_links(text, lines, marks, links),
+    )
 }
 
 fn extract_frontmatter(src: &str) -> (Option<MarkdownMeta>, &str) {

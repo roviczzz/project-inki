@@ -1,10 +1,12 @@
 use super::UiCommand;
-use crate::notebook::{ExportFormat, MoveDirection, Notebook, NoteId};
+use crate::notebook::{ExportFormat, MoveDirection, NoteId, Notebook};
 use crate::theme::{
     brand_family, clickable_cursor, icon_button, icon_menu_button, mod_key, paint_icon,
     semibold_family, Icon, Palette,
 };
-use egui::{Align2, Color32, CornerRadius, FontFamily, Key, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{
+    Align2, Color32, CornerRadius, FontFamily, Key, Pos2, Rect, RichText, Sense, Stroke, Vec2,
+};
 
 #[derive(Default)]
 pub(super) struct SidebarState {
@@ -52,7 +54,14 @@ pub(super) fn show(
             if icon_button(ui, Icon::NewNote, &new_tip, false, palette).clicked() {
                 out_cmds.push(UiCommand::NewNote);
             }
-            if icon_button(ui, Icon::Import, "Import (.md, .txt, .json)", false, palette).clicked()
+            if icon_button(
+                ui,
+                Icon::Import,
+                "Import (.md, .txt, .json)",
+                false,
+                palette,
+            )
+            .clicked()
             {
                 out_cmds.push(UiCommand::ImportFileDialog);
             }
@@ -196,10 +205,8 @@ pub(super) fn show(
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let (btn_rect, _) = ui.allocate_exact_size(
-                                            Vec2::splat(28.0),
-                                            Sense::hover(),
-                                        );
+                                        let (btn_rect, _) = ui
+                                            .allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                                         option_btn_rect = Some(btn_rect);
                                         ui.with_layout(
                                             egui::Layout::left_to_right(egui::Align::Center),
@@ -231,10 +238,16 @@ pub(super) fn show(
                                     for l in note.labels() {
                                         let m = l.meta();
                                         let c = Color32::from_rgb(m.rgb[0], m.rgb[1], m.rgb[2]);
-                                        let (dot_rect, _) =
-                                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(8.0, 8.0),
+                                            Sense::hover(),
+                                        );
                                         ui.painter().circle_filled(dot_rect.center(), 3.5, c);
-                                        ui.label(RichText::new(m.name).small().color(palette.muted_foreground));
+                                        ui.label(
+                                            RichText::new(m.name)
+                                                .small()
+                                                .color(palette.muted_foreground),
+                                        );
                                     }
                                 });
                             }
@@ -275,14 +288,7 @@ pub(super) fn show(
                         "Note Options",
                         palette,
                         |ui| {
-                            show_note_context_menu(
-                                ui,
-                                &id,
-                                note.title(),
-                                state,
-                                palette,
-                                out_cmds,
-                            );
+                            show_note_context_menu(ui, &id, note.title(), state, palette, out_cmds);
                         },
                     );
                 }
@@ -336,7 +342,10 @@ pub(super) fn show(
 
                     if let Some((_, _, r)) = card_rects.get(target) {
                         ui.painter().line_segment(
-                            [Pos2::new(r.left(), r.top() - 2.0), Pos2::new(r.right(), r.top() - 2.0)],
+                            [
+                                Pos2::new(r.left(), r.top() - 2.0),
+                                Pos2::new(r.right(), r.top() - 2.0),
+                            ],
                             Stroke::new(2.0_f32, palette.ring),
                         );
                     }
@@ -388,7 +397,8 @@ pub(super) fn show(
             .fixed_pos(screen_rect.min)
             .show(ui.ctx(), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
-                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(100));
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(100));
                 if resp.clicked() {
                     close_modal = true;
                 }

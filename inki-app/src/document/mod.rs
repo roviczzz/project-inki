@@ -21,7 +21,9 @@ pub enum LineKind {
     CodeBlock,
     BulletList,
     NumberedList,
-    TaskList { checked: bool },
+    TaskList {
+        checked: bool,
+    },
     Divider,
 }
 
@@ -195,12 +197,11 @@ fn classify_target(raw: &str) -> LinkKind {
 
 pub fn has_image_extension(path: &str) -> bool {
     let base = path.split(['?', '#']).next().unwrap_or(path);
-    let ext = base
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+    let ext = base.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+    )
 }
 
 /// Hyperlink or media reference attached to a character range in `RichDoc`.
@@ -372,30 +373,33 @@ impl RichDoc {
         let mut char_start = 0usize;
         let mut numbered_run = 0usize;
 
-        self.text.split('\n').enumerate().map(move |(idx, line_str)| {
-            let kind = self.lines.get(idx).copied().unwrap_or(LineKind::Body);
-            let list_ordinal = if kind == LineKind::NumberedList {
-                numbered_run += 1;
-                Some(numbered_run)
-            } else {
-                numbered_run = 0;
-                None
-            };
-            let byte_end = byte_start + line_str.len();
-            let line_chars = line_str.chars().count();
-            let char_end = char_start + line_chars;
-            let item = StyledLine {
-                line_index: idx,
-                kind,
-                list_ordinal,
-                text: line_str,
-                byte_range: byte_start..byte_end,
-                char_range: char_start..char_end,
-            };
-            byte_start = byte_end + 1;
-            char_start = char_end + 1;
-            item
-        })
+        self.text
+            .split('\n')
+            .enumerate()
+            .map(move |(idx, line_str)| {
+                let kind = self.lines.get(idx).copied().unwrap_or(LineKind::Body);
+                let list_ordinal = if kind == LineKind::NumberedList {
+                    numbered_run += 1;
+                    Some(numbered_run)
+                } else {
+                    numbered_run = 0;
+                    None
+                };
+                let byte_end = byte_start + line_str.len();
+                let line_chars = line_str.chars().count();
+                let char_end = char_start + line_chars;
+                let item = StyledLine {
+                    line_index: idx,
+                    kind,
+                    list_ordinal,
+                    text: line_str,
+                    byte_range: byte_start..byte_end,
+                    char_range: char_start..char_end,
+                };
+                byte_start = byte_end + 1;
+                char_start = char_end + 1;
+                item
+            })
     }
 
     pub fn insert_text(&mut self, char_index: usize, inserted: &str) -> usize {
@@ -416,9 +420,16 @@ impl RichDoc {
         let pos = char_index.min(self.char_count);
         let delta = norm.chars().count();
 
-        let should_coalesce = match (now_ms, self.undo.last_typing_ms, self.undo.last_typing_cursor) {
+        let should_coalesce = match (
+            now_ms,
+            self.undo.last_typing_ms,
+            self.undo.last_typing_cursor,
+        ) {
             (Some(now), Some(prev), Some(prev_cur)) => {
-                delta == 1 && norm != "\n" && prev_cur == pos && now.saturating_sub(prev) <= TYPING_COALESCE_MS
+                delta == 1
+                    && norm != "\n"
+                    && prev_cur == pos
+                    && now.saturating_sub(prev) <= TYPING_COALESCE_MS
             }
             _ => false,
         };
@@ -440,7 +451,10 @@ impl RichDoc {
             let cur_kind = self.lines[line_idx];
             let next_kind = match cur_kind {
                 LineKind::Heading(_) if pos == line_end_char => LineKind::Body,
-                LineKind::BulletList | LineKind::NumberedList | LineKind::Blockquote | LineKind::CodeBlock => cur_kind,
+                LineKind::BulletList
+                | LineKind::NumberedList
+                | LineKind::Blockquote
+                | LineKind::CodeBlock => cur_kind,
                 LineKind::TaskList { .. } => LineKind::TaskList { checked: false },
                 _ => LineKind::Body,
             };
@@ -450,7 +464,10 @@ impl RichDoc {
                     next_kind
                 } else if matches!(
                     cur_kind,
-                    LineKind::BulletList | LineKind::NumberedList | LineKind::Blockquote | LineKind::CodeBlock
+                    LineKind::BulletList
+                        | LineKind::NumberedList
+                        | LineKind::Blockquote
+                        | LineKind::CodeBlock
                 ) {
                     cur_kind
                 } else if matches!(cur_kind, LineKind::TaskList { .. }) {
@@ -571,12 +588,20 @@ impl RichDoc {
                     self.toggle_block_kind(start..end, LineKind::CodeBlock)
                 }
             }
-            FormatCommand::Heading1 => self.toggle_block_kind(start..end, LineKind::Heading(HeadingLevel::H1)),
-            FormatCommand::Heading2 => self.toggle_block_kind(start..end, LineKind::Heading(HeadingLevel::H2)),
-            FormatCommand::Heading3 => self.toggle_block_kind(start..end, LineKind::Heading(HeadingLevel::H3)),
+            FormatCommand::Heading1 => {
+                self.toggle_block_kind(start..end, LineKind::Heading(HeadingLevel::H1))
+            }
+            FormatCommand::Heading2 => {
+                self.toggle_block_kind(start..end, LineKind::Heading(HeadingLevel::H2))
+            }
+            FormatCommand::Heading3 => {
+                self.toggle_block_kind(start..end, LineKind::Heading(HeadingLevel::H3))
+            }
             FormatCommand::Blockquote => self.toggle_block_kind(start..end, LineKind::Blockquote),
             FormatCommand::BulletList => self.toggle_block_kind(start..end, LineKind::BulletList),
-            FormatCommand::NumberedList => self.toggle_block_kind(start..end, LineKind::NumberedList),
+            FormatCommand::NumberedList => {
+                self.toggle_block_kind(start..end, LineKind::NumberedList)
+            }
             FormatCommand::Checklist => self.toggle_task_list(start..end),
             FormatCommand::Divider => self.insert_divider_at(start..end),
         }
@@ -675,7 +700,11 @@ impl RichDoc {
         let end = selection.end.min(self.char_count).max(start);
         let start_line = self.line_index_at_char(start);
         let end_line = self.line_index_at_char(end);
-        let first_kind = self.lines.get(start_line).copied().unwrap_or(LineKind::Body);
+        let first_kind = self
+            .lines
+            .get(start_line)
+            .copied()
+            .unwrap_or(LineKind::Body);
         let uniform = (start_line..=end_line)
             .all(|i| self.lines.get(i).copied().unwrap_or(LineKind::Body) == first_kind);
         let line_kind = if uniform { Some(first_kind) } else { None };
@@ -815,12 +844,8 @@ impl RichDoc {
     fn toggle_task_list(&mut self, selection: Range<usize>) -> bool {
         let start_line = self.line_index_at_char(selection.start);
         let end_line = self.line_index_at_char(selection.end);
-        let all_tasks = (start_line..=end_line).all(|i| {
-            matches!(
-                self.lines.get(i).copied(),
-                Some(LineKind::TaskList { .. })
-            )
-        });
+        let all_tasks = (start_line..=end_line)
+            .all(|i| matches!(self.lines.get(i).copied(), Some(LineKind::TaskList { .. })));
         let next = if all_tasks {
             LineKind::Body
         } else {
@@ -1018,7 +1043,9 @@ impl RichDoc {
     }
 
     fn normalize_marks(&mut self) {
-        self.marks.retain(|r| r.range.start < r.range.end && r.range.end <= self.char_count && !r.marks.is_empty());
+        self.marks.retain(|r| {
+            r.range.start < r.range.end && r.range.end <= self.char_count && !r.marks.is_empty()
+        });
         if self.marks.len() <= 1 {
             return;
         }
@@ -1063,8 +1090,7 @@ impl RichDoc {
     fn normalize_links(&mut self) {
         self.links
             .retain(|l| l.range.start < l.range.end && l.range.end <= self.char_count);
-        self.links
-            .sort_by_key(|l| (l.range.start, l.range.end));
+        self.links.sort_by_key(|l| (l.range.start, l.range.end));
     }
 
     fn push_undo(&mut self, cursor_hint: usize) {

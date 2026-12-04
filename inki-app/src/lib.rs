@@ -37,22 +37,12 @@ pub(crate) const MAX_WINDOW_SIZE: u32 = 16_384;
 
 /// Startup configuration for the native Inki desktop application.
 #[cfg(feature = "app")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AppConfig {
     /// Override directory for `notes.json` and `preferences.json`.
     pub data_dir: Option<PathBuf>,
     /// Optional initial logical window size in points (`None` restores saved size or `1353x725`).
     pub window_size: Option<[f32; 2]>,
-}
-
-#[cfg(feature = "app")]
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            data_dir: None,
-            window_size: None,
-        }
-    }
 }
 
 #[cfg(feature = "app")]
@@ -133,7 +123,8 @@ mod tests {
         assert_eq!(data_dir, dir.path());
 
         let prefs = ui::UserPrefs::load(&data_dir);
-        let resolved = resolve_initial_window_size(config.window_size, prefs.settings().window_size);
+        let resolved =
+            resolve_initial_window_size(config.window_size, prefs.settings().window_size);
         assert_eq!(resolved.to_logical(), [1353.0, 725.0]);
         assert_eq!(resolved.to_logical(), DEFAULT_WINDOW_SIZE);
     }
@@ -154,26 +145,17 @@ mod tests {
             [1600.0, 900.0]
         );
         assert_eq!(
-            resolve_initial_window_size(
-                Some([1000.0, 700.0]),
-                reloaded.settings().window_size
-            )
-            .to_logical(),
+            resolve_initial_window_size(Some([1000.0, 700.0]), reloaded.settings().window_size)
+                .to_logical(),
             [1000.0, 700.0]
         );
         assert_eq!(
-            resolve_initial_window_size(
-                Some([100.0, 100.0]),
-                reloaded.settings().window_size
-            )
-            .to_logical(),
+            resolve_initial_window_size(Some([100.0, 100.0]), reloaded.settings().window_size)
+                .to_logical(),
             MIN_WINDOW_SIZE
         );
         assert_eq!(
-            resolve_initial_window_size(
-                Some([f32::NAN, 700.0]),
-                reloaded.settings().window_size
-            ),
+            resolve_initial_window_size(Some([f32::NAN, 700.0]), reloaded.settings().window_size),
             saved
         );
         assert_eq!(

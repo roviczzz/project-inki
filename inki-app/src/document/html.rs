@@ -104,7 +104,13 @@ pub(super) fn parse_html(raw: &str) -> RichDoc {
                     } else {
                         in_pre = true;
                         current_line_kind = LineKind::CodeBlock;
-                        flush_new_line(&mut text, &mut lines, &mut char_pos, current_line_kind, &mut line_started);
+                        flush_new_line(
+                            &mut text,
+                            &mut lines,
+                            &mut char_pos,
+                            current_line_kind,
+                            &mut line_started,
+                        );
                     }
                 }
                 "h1" => {
@@ -112,7 +118,13 @@ pub(super) fn parse_html(raw: &str) -> RichDoc {
                         current_line_kind = LineKind::Body;
                     } else {
                         current_line_kind = LineKind::Heading(HeadingLevel::H1);
-                        flush_new_line(&mut text, &mut lines, &mut char_pos, current_line_kind, &mut line_started);
+                        flush_new_line(
+                            &mut text,
+                            &mut lines,
+                            &mut char_pos,
+                            current_line_kind,
+                            &mut line_started,
+                        );
                     }
                 }
                 "h2" => {
@@ -120,7 +132,13 @@ pub(super) fn parse_html(raw: &str) -> RichDoc {
                         current_line_kind = LineKind::Body;
                     } else {
                         current_line_kind = LineKind::Heading(HeadingLevel::H2);
-                        flush_new_line(&mut text, &mut lines, &mut char_pos, current_line_kind, &mut line_started);
+                        flush_new_line(
+                            &mut text,
+                            &mut lines,
+                            &mut char_pos,
+                            current_line_kind,
+                            &mut line_started,
+                        );
                     }
                 }
                 "h3" => {
@@ -128,7 +146,13 @@ pub(super) fn parse_html(raw: &str) -> RichDoc {
                         current_line_kind = LineKind::Body;
                     } else {
                         current_line_kind = LineKind::Heading(HeadingLevel::H3);
-                        flush_new_line(&mut text, &mut lines, &mut char_pos, current_line_kind, &mut line_started);
+                        flush_new_line(
+                            &mut text,
+                            &mut lines,
+                            &mut char_pos,
+                            current_line_kind,
+                            &mut line_started,
+                        );
                     }
                 }
                 "blockquote" => {
@@ -136,7 +160,13 @@ pub(super) fn parse_html(raw: &str) -> RichDoc {
                         current_line_kind = LineKind::Body;
                     } else {
                         current_line_kind = LineKind::Blockquote;
-                        flush_new_line(&mut text, &mut lines, &mut char_pos, current_line_kind, &mut line_started);
+                        flush_new_line(
+                            &mut text,
+                            &mut lines,
+                            &mut char_pos,
+                            current_line_kind,
+                            &mut line_started,
+                        );
                     }
                 }
                 "ul" => {
@@ -222,14 +252,18 @@ pub(super) fn parse_html(raw: &str) -> RichDoc {
                         }
                     }
                 }
-                "p" | "div" => {
-                    if !is_closing {
-                        if line_started {
-                            flush_new_line(&mut text, &mut lines, &mut char_pos, current_line_kind, &mut line_started);
-                        } else {
-                            lines.push(current_line_kind);
-                            line_started = true;
-                        }
+                "p" | "div" if !is_closing => {
+                    if line_started {
+                        flush_new_line(
+                            &mut text,
+                            &mut lines,
+                            &mut char_pos,
+                            current_line_kind,
+                            &mut line_started,
+                        );
+                    } else {
+                        lines.push(current_line_kind);
+                        line_started = true;
                     }
                 }
                 _ => {}
@@ -354,7 +388,11 @@ pub(super) fn emit_html(doc: &RichDoc) -> String {
         let kind = lines[i].kind;
         match kind {
             LineKind::BulletList | LineKind::NumberedList => {
-                let tag = if kind == LineKind::BulletList { "ul" } else { "ol" };
+                let tag = if kind == LineKind::BulletList {
+                    "ul"
+                } else {
+                    "ol"
+                };
                 out.push('<');
                 out.push_str(tag);
                 out.push('>');
