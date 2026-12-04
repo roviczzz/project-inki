@@ -2,7 +2,8 @@
 
 A native desktop notepad built with Rust and `egui` (`eframe`).
 
-<img width="1920" height="1020" alt="Inki screenshot" src="https://github.com/user-attachments/assets/effe69e7-fbd8-480c-9cd6-c24d23e98b9d" />
+<img width="1919" height="1007" alt="image" src="https://github.com/user-attachments/assets/584e05b1-cfba-4172-bf17-8b341989ff28" />
+
 
 ## Features
 
