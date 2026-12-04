@@ -40,6 +40,12 @@ jobs:
           VERSION=$(grep -E '^version\s*=' inki-app/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Verify tests
+        working-directory: inki-app
+        run: |
+          cargo test --no-default-features --locked
+          cargo test --locked
+
       - name: Build release binary
         working-directory: inki-app
         run: cargo build --release --locked
@@ -48,8 +54,14 @@ jobs:
         if: matrix.platform == 'windows-latest'
         shell: pwsh
         run: |
+          Add-Type -AssemblyName System.Drawing
+          $exe = (Resolve-Path "inki-app/target/release/inki.exe").Path
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+          if ($null -eq $icon -or $icon.Width -le 0) {
+            throw "Embedded Windows icon missing from $exe"
+          }
           New-Item -ItemType Directory -Path dist -Force | Out-Null
-          Compress-Archive -Path "inki-app/target/release/inki.exe" -DestinationPath "dist/inki-v${{ steps.meta.outputs.version }}-windows-x86_64.zip" -Force
+          Copy-Item $exe "dist/inki-v${{ steps.meta.outputs.version }}-windows-x86_64.exe" -Force
 
       - name: Package macOS artifact
         if: matrix.platform == 'macos-latest'
