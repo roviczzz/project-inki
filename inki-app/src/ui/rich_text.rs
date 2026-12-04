@@ -68,6 +68,7 @@ pub(super) struct EditorViewOptions {
 
 pub(super) struct RichEditorOutcome {
     pub response: egui::Response,
+    pub secondary_clicked: bool,
     pub selection_screen_rect: Option<Rect>,
     pub open_link: Option<LinkTarget>,
 }
@@ -147,7 +148,23 @@ pub(super) fn show_rich_editor(
     let mut editor_rect = outer_rect;
     editor_rect.min.x = (editor_rect.min.x + gutter_w).min(editor_rect.max.x);
 
+    let prev_char_range =
+        egui::TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range());
+    let secondary_pointer_active = ui.input(|i| {
+        (i.pointer.button_pressed(egui::PointerButton::Secondary)
+            || i.pointer.button_down(egui::PointerButton::Secondary))
+            && !i.pointer.primary_pressed()
+            && !i.pointer.primary_down()
+    });
+    let preserve_selection_on_secondary = secondary_pointer_active
+        && (prev_char_range.is_some_and(|cr| cr.primary.index != cr.secondary.index)
+            || last_selection.start < last_selection.end);
+
     let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
+    // Suppress pointer state during TextEdit::show when secondary-clicking an active
+    // selection so TextEdit neither collapses the selection nor paints a 1-frame caret jump.
+    let saved_pointer = preserve_selection_on_secondary
+        .then(|| ui.ctx().input_mut(|i| std::mem::take(&mut i.pointer)));
     let mut output = TextEdit::multiline(&mut bridge)
         .id(edit_id)
         .frame(false)
@@ -156,6 +173,9 @@ pub(super) fn show_rich_editor(
         .hint_text("Start writing...")
         .layouter(&mut layouter)
         .show(&mut editor_ui);
+    if let Some(pointer) = saved_pointer {
+        ui.ctx().input_mut(|i| i.pointer = pointer);
+    }
 
     let full_rect = Rect::from_min_max(
         outer_rect.min,
@@ -306,8 +326,18 @@ pub(super) fn show_rich_editor(
         }
     }
 
+    let secondary_clicked = output.response.secondary_clicked()
+        || (output.response.hovered()
+            && ui.input(|i| {
+                i.pointer.secondary_clicked()
+                    && i.pointer
+                        .press_origin()
+                        .is_some_and(|p| output.response.rect.contains(p))
+            }));
+
     RichEditorOutcome {
         response: output.response,
+        secondary_clicked,
         selection_screen_rect,
         open_link,
     }

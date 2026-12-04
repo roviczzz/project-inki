@@ -1,7 +1,9 @@
 mod icons;
 mod visuals;
 
-pub use icons::{icon_button, icon_menu_button, icon_menu_row, paint_icon, Icon};
+pub use icons::{
+    icon_button, icon_menu_button, icon_menu_row, icon_menu_row_compact, paint_icon, Icon,
+};
 pub use visuals::{clickable_cursor, rounded_checkbox, FrameScale, ModalTransition};
 
 use crate::document::FormatCommand;
