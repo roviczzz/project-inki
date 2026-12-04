@@ -7,8 +7,8 @@ use super::{
 use crate::document::{FormatCommand, InlineMarks, LineKind, LinkInsert, LinkTarget};
 use crate::notebook::{ExportFormat, ImportedAttachment, LabelId, NoteId, Notebook};
 use crate::theme::{
-    icon_button, icon_menu_button, icon_menu_row, mod_key, FontPreference, FrameScale, Icon,
-    Palette, ZoomLevel, ZoomOp, ZoomState,
+    icon_button, icon_menu_button, icon_menu_row, icon_menu_row_compact, mod_key, FontPreference,
+    FrameScale, Icon, Palette, ZoomLevel, ZoomOp, ZoomState,
 };
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, RichText, Stroke};
 use std::ops::Range;
@@ -209,6 +209,14 @@ struct LinkDialogState {
     is_image: bool,
 }
 
+#[derive(Default)]
+struct EditorContextMenuState {
+    open: bool,
+    anchor_pos: Pos2,
+    sel_rect: Option<Rect>,
+    menu_rect: Option<Rect>,
+}
+
 pub(super) struct EditorState {
     last_note_id: Option<NoteId>,
     last_selection: Range<usize>,
@@ -216,6 +224,7 @@ pub(super) struct EditorState {
     pending_restore_selection: Option<Range<usize>>,
     pending_focus_editor: bool,
     link_dialog: LinkDialogState,
+    context_menu: EditorContextMenuState,
     photo_cache: PhotoCache,
     clipboard: Box<dyn ClipboardPort>,
     command_was_down: bool,
@@ -231,6 +240,7 @@ impl Default for EditorState {
             pending_restore_selection: None,
             pending_focus_editor: false,
             link_dialog: LinkDialogState::default(),
+            context_menu: EditorContextMenuState::default(),
             photo_cache: PhotoCache::default(),
             clipboard: Box::new(SystemClipboard),
             command_was_down: false,
@@ -322,6 +332,7 @@ pub(super) fn show(
         state.pending_restore_selection = None;
         state.pending_focus_editor = false;
         state.link_dialog = LinkDialogState::default();
+        state.context_menu = EditorContextMenuState::default();
     }
 
     let sel_format = notebook.selected().map(|n| {
@@ -555,49 +566,44 @@ pub(super) fn show(
             out_cmds.push(UiCommand::OpenTarget(target.clone()));
         }
 
-        out.response.context_menu(|ui| {
-            for group in [0u8, 1u8, 2u8, 3u8, 4u8] {
-                if group > 0 {
-                    ui.separator();
-                }
-                for spec in EDITOR_ACTION_SPECS
-                    .iter()
-                    .filter(|s| s.context_group == Some(group))
-                {
-                    let is_active = is_action_active(spec.action, sel_format, state.pending_marks);
-                    let shortcut_text = spec.shortcut.map(|s| format!("{}+{}", mod_key(), s.label));
-                    if icon_menu_row(
-                        ui,
-                        spec.icon,
-                        spec.label,
-                        shortcut_text.as_deref(),
-                        is_active,
-                        palette,
-                    )
-                    .clicked()
-                    {
-                        pending_action = Some(spec.action);
-                        ui.close_menu();
-                    }
-                }
-            }
+        if out.secondary_clicked && !overlays_open && !state.link_dialog.open {
+            let anchor_pos = ui
+                .ctx()
+                .input(|i| i.pointer.interact_pos())
+                .unwrap_or_else(|| out.response.rect.center());
+            state.context_menu = EditorContextMenuState {
+                open: true,
+                anchor_pos,
+                sel_rect: (!state.last_selection.is_empty())
+                    .then_some(out.selection_screen_rect)
+                    .flatten(),
+                menu_rect: None,
+            };
+        } else if overlays_open || state.link_dialog.open {
+            state.context_menu.open = false;
+        }
 
-            if sel_format.is_some_and(|f| f.has_link) {
-                ui.separator();
-                if icon_menu_row(ui, Icon::Link, "Remove Link", None, false, palette).clicked() {
-                    let sel = state.last_selection.clone();
-                    notebook.edit_selected(|draft| {
-                        draft.body_mut().remove_link_at(sel);
-                    });
-                    ui.close_menu();
-                }
-            }
-        });
+        if state.context_menu.open {
+            show_editor_context_menu(
+                ui.ctx(),
+                notebook,
+                state,
+                sel_format,
+                palette,
+                &mut pending_action,
+            );
+        }
 
         let is_dragging_editor = ui
             .ctx()
             .is_being_dragged(rich_text::editor_widget_id(&sel_id));
-        if !overlays_open && !state.link_dialog.open && !is_dragging_editor {
+        let context_menu_active = state.context_menu.open
+            || ui.input(|i| {
+                i.pointer.button_pressed(egui::PointerButton::Secondary)
+                    || i.pointer.button_down(egui::PointerButton::Secondary)
+            });
+        if !overlays_open && !state.link_dialog.open && !is_dragging_editor && !context_menu_active
+        {
             if let Some(sel_rect) = out.selection_screen_rect {
                 if !state.last_selection.is_empty() {
                     show_selection_floating_bar(
@@ -731,6 +737,136 @@ fn show_zoom_controls(
         },
     );
     union_rect.expect("zoom cluster allocates three buttons")
+}
+
+fn show_editor_context_menu(
+    ctx: &egui::Context,
+    notebook: &mut Notebook,
+    state: &mut EditorState,
+    sel_format: Option<crate::document::SelectionFormatState>,
+    palette: &Palette,
+    pending_action: &mut Option<EditorAction>,
+) {
+    let menu_id = Id::new("editor-context-menu");
+    let screen = ctx.screen_rect();
+    let est_w = 198.0;
+    let est_h = state
+        .context_menu
+        .menu_rect
+        .map(|r| r.height())
+        .unwrap_or(370.0);
+    let margin = 10.0;
+
+    let clamped_x = state.context_menu.anchor_pos.x.clamp(
+        screen.min.x + 8.0,
+        (screen.max.x - est_w - 8.0).max(screen.min.x + 8.0),
+    );
+    let max_y = (screen.max.y - est_h - 8.0).max(screen.min.y + 8.0);
+    let (x, y) = if let Some(sel_rect) = state.context_menu.sel_rect {
+        let below = sel_rect.max.y + margin;
+        if below + est_h <= screen.max.y - 8.0 {
+            (clamped_x, below)
+        } else {
+            let above = sel_rect.min.y - est_h - margin;
+            if above >= screen.min.y + 8.0 {
+                (clamped_x, above)
+            } else {
+                let beside_x = if sel_rect.max.x + margin + est_w <= screen.max.x - 8.0 {
+                    sel_rect.max.x + margin
+                } else if sel_rect.min.x - margin - est_w >= screen.min.x + 8.0 {
+                    sel_rect.min.x - margin - est_w
+                } else {
+                    clamped_x
+                };
+                (beside_x, sel_rect.min.y.clamp(screen.min.y + 8.0, max_y))
+            }
+        }
+    } else {
+        (
+            clamped_x,
+            (state.context_menu.anchor_pos.y + 6.0).clamp(screen.min.y + 8.0, max_y),
+        )
+    };
+
+    let area_resp = egui::Area::new(menu_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::new(x, y))
+        .show(ctx, |ui| {
+            ui.set_max_width(est_w);
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 1.0);
+            egui::Frame::NONE
+                .fill(palette.popover)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(6, 5))
+                .show(ui, |ui| {
+                    ui.set_width(184.0);
+                    for group in [0u8, 1u8, 2u8, 3u8, 4u8] {
+                        if group > 0 {
+                            ui.add_space(2.0);
+                            ui.separator();
+                            ui.add_space(2.0);
+                        }
+                        for spec in EDITOR_ACTION_SPECS
+                            .iter()
+                            .filter(|s| s.context_group == Some(group))
+                        {
+                            let is_active =
+                                is_action_active(spec.action, sel_format, state.pending_marks);
+                            let shortcut_text =
+                                spec.shortcut.map(|s| format!("{}+{}", mod_key(), s.label));
+                            if icon_menu_row_compact(
+                                ui,
+                                spec.icon,
+                                spec.label,
+                                shortcut_text.as_deref(),
+                                is_active,
+                                palette,
+                            )
+                            .clicked()
+                            {
+                                *pending_action = Some(spec.action);
+                                state.context_menu.open = false;
+                            }
+                        }
+                    }
+
+                    if sel_format.is_some_and(|f| f.has_link) {
+                        ui.add_space(2.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        if icon_menu_row_compact(
+                            ui,
+                            Icon::Link,
+                            "Remove Link",
+                            None,
+                            false,
+                            palette,
+                        )
+                        .clicked()
+                        {
+                            let sel = state.last_selection.clone();
+                            notebook.edit_selected(|draft| {
+                                draft.body_mut().remove_link_at(sel);
+                            });
+                            state.context_menu.open = false;
+                        }
+                    }
+                });
+        });
+
+    state.context_menu.menu_rect = Some(area_resp.response.rect);
+
+    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let clicked_outside = ctx.input(|i| {
+        (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !area_resp.response.rect.contains(p))
+    });
+    if escape || clicked_outside {
+        state.context_menu.open = false;
+    }
 }
 
 fn show_selection_floating_bar(
@@ -2162,5 +2298,326 @@ mod tests {
         h.notebook.edit_selected(|draft| draft.body_mut().undo());
         assert_eq!(h.notebook.selected().unwrap().body().as_str(), "dropped:");
         assert!(h.notebook.selected().unwrap().body().links().is_empty());
+    }
+
+    #[test]
+    fn right_click_preserves_highlighted_selection() {
+        let mut h = TestEditorHarness::new("Hello world from inki");
+        h.select_range(0..5);
+        assert_eq!(h.state.last_selection, 0..5);
+
+        let sel_id = h.notebook.selected_id().unwrap().clone();
+        let edit_id = rich_text::editor_widget_id(&sel_id);
+        let pos = h
+            .ctx
+            .read_response(edit_id)
+            .map(|r| r.rect.center())
+            .unwrap();
+
+        let sel_bg = h.ctx.style().visuals.selection.bg_fill;
+        let count_sel_verts = |full: &egui::FullOutput| -> usize {
+            let mut matching_verts = 0usize;
+            for cs in &full.shapes {
+                fn visit(s: &egui::Shape, fill: egui::Color32, mv: &mut usize) {
+                    match s {
+                        egui::Shape::Text(t) => {
+                            for row in &t.galley.rows {
+                                *mv += row
+                                    .visuals
+                                    .mesh
+                                    .vertices
+                                    .iter()
+                                    .filter(|v| v.color == fill)
+                                    .count();
+                            }
+                        }
+                        egui::Shape::Vec(v) => {
+                            for x in v {
+                                visit(x, fill, mv);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                visit(&cs.shape, sel_bg, &mut matching_verts);
+            }
+            matching_verts
+        };
+        let count_bold_nodes = |full: &egui::FullOutput| -> usize {
+            full.platform_output
+                .accesskit_update
+                .as_ref()
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        .filter(|(_, n)| n.label() == Some("Bold"))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let caret_color = h.ctx.style().visuals.text_cursor.stroke.color;
+        let find_caret_x = |full: &egui::FullOutput| -> Option<f32> {
+            fn visit(s: &egui::Shape, color: egui::Color32) -> Option<f32> {
+                match s {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == color && (points[0].x - points[1].x).abs() < 0.01 =>
+                    {
+                        Some(points[0].x)
+                    }
+                    egui::Shape::Vec(v) => v.iter().find_map(|x| visit(x, color)),
+                    _ => None,
+                }
+            }
+            full.shapes
+                .iter()
+                .find_map(|cs| visit(&cs.shape, caret_color))
+        };
+        let (full_f0, _) = h.run_frame(vec![]);
+        let caret_x_f0 = find_caret_x(&full_f0).expect("caret should be painted on frame 0");
+        assert_eq!(count_sel_verts(&full_f0), 4);
+        assert_eq!(count_bold_nodes(&full_f0), 1);
+
+        // Frame 1: Secondary press
+        let (full_f1, _) = h.run_frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let stored_f1 = egui::TextEdit::load_state(&h.ctx, edit_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|cr| {
+                let [a, b] = cr.sorted();
+                a.index..b.index
+            });
+        assert_eq!(h.state.last_selection, 0..5);
+        assert_eq!(stored_f1, Some(0..5));
+        assert_eq!(
+            count_sel_verts(&full_f1),
+            4,
+            "selection highlight should remain painted on secondary press frame"
+        );
+        assert_eq!(
+            find_caret_x(&full_f1),
+            Some(caret_x_f0),
+            "caret should not jump on secondary press frame"
+        );
+        assert_eq!(
+            count_bold_nodes(&full_f1),
+            0,
+            "floating selection bar should hide on right-click press"
+        );
+
+        // Frame 1b: Mouse jitters slightly while secondary button is still held
+        let moved_pos = pos + egui::vec2(2.0, 0.0);
+        let (full_f1b, _) = h.run_frame(vec![egui::Event::PointerMoved(moved_pos)]);
+        let stored_f1b = egui::TextEdit::load_state(&h.ctx, edit_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|cr| {
+                let [a, b] = cr.sorted();
+                a.index..b.index
+            });
+        assert_eq!(h.state.last_selection, 0..5);
+        assert_eq!(stored_f1b, Some(0..5));
+        assert_eq!(
+            find_caret_x(&full_f1b),
+            Some(caret_x_f0),
+            "caret should not jump while secondary button is held"
+        );
+        assert_eq!(
+            count_sel_verts(&full_f1b),
+            4,
+            "selection highlight should remain painted while right-click is held"
+        );
+        assert_eq!(count_bold_nodes(&full_f1b), 0);
+
+        // Frame 2: Secondary release (opens context menu)
+        let (full_f2, _) = h.run_frame(vec![
+            egui::Event::PointerMoved(moved_pos),
+            egui::Event::PointerButton {
+                pos: moved_pos,
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let stored_f2 = egui::TextEdit::load_state(&h.ctx, edit_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|cr| {
+                let [a, b] = cr.sorted();
+                a.index..b.index
+            });
+        assert_eq!(h.state.last_selection, 0..5);
+        assert_eq!(stored_f2, Some(0..5));
+        assert_eq!(
+            find_caret_x(&full_f2),
+            Some(caret_x_f0),
+            "caret should remain at original position when context menu opens"
+        );
+        assert_eq!(
+            count_sel_verts(&full_f2),
+            4,
+            "selection highlight should remain painted when context menu opens"
+        );
+        assert_eq!(
+            count_bold_nodes(&full_f2),
+            1,
+            "only the context menu Bold item should be shown, not the floating bar"
+        );
+
+        // Frame 3: Idle frame while context menu is open
+        let (full_f3, _) = h.run_frame(vec![]);
+        let stored_f3 = egui::TextEdit::load_state(&h.ctx, edit_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|cr| {
+                let [a, b] = cr.sorted();
+                a.index..b.index
+            });
+        assert_eq!(
+            count_sel_verts(&full_f3),
+            4,
+            "selection highlight should remain painted while context menu is open"
+        );
+        assert_eq!(count_bold_nodes(&full_f3), 1);
+
+        // Verify context menu is compact and has a clear margin from the highlighted text.
+        let menu_rect = h
+            .state
+            .context_menu
+            .menu_rect
+            .expect("editor context menu should record its bounds");
+        assert!(
+            menu_rect.width() <= 220.0,
+            "context menu too wide: {}",
+            menu_rect.width()
+        );
+        assert!(
+            menu_rect.height() <= 420.0,
+            "context menu too tall: {}",
+            menu_rect.height()
+        );
+        let sel_rect = h
+            .state
+            .context_menu
+            .sel_rect
+            .expect("selection screen rect should be captured when context menu opens");
+        let gap = (menu_rect.min.y - sel_rect.max.y).max(sel_rect.min.y - menu_rect.max.y);
+        assert!(
+            !menu_rect.intersects(sel_rect) && gap >= 8.0,
+            "context menu {:?} should have >= 8px margin from highlighted text {:?} (gap={})",
+            menu_rect,
+            sel_rect,
+            gap
+        );
+
+        assert_eq!(
+            h.state.last_selection,
+            0..5,
+            "last_selection was reset on right click"
+        );
+        assert_eq!(
+            stored_f3,
+            Some(0..5),
+            "TextEdit cursor range was reset on right click"
+        );
+
+        let _ = h.click_button("Bold");
+        let note = h.notebook.selected().unwrap();
+        assert_eq!(note.body().to_markdown(), "**Hello** world from inki");
+    }
+
+    #[test]
+    fn context_menu_does_not_cover_selection_when_vertical_space_is_tight() {
+        let mut h = TestEditorHarness::new("Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nTarget word here\nLine 10\nLine 11");
+        let target_start = h
+            .notebook
+            .selected()
+            .unwrap()
+            .body()
+            .as_str()
+            .find("Target")
+            .unwrap();
+        h.select_range(target_start..target_start + 6);
+
+        let sel_id = h.notebook.selected_id().unwrap().clone();
+        let edit_id = rich_text::editor_widget_id(&sel_id);
+
+        let run_short = |h: &mut TestEditorHarness, events: Vec<egui::Event>| {
+            let mut cmds = Vec::new();
+            let chrome = ChromeRibbonState {
+                is_compact: false,
+                mobile_drawer_open: false,
+                palette_open: false,
+            };
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 560.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let _ = h.ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(
+                        ui,
+                        &mut h.notebook,
+                        &mut h.state,
+                        &mut h.zoom,
+                        ZoomLevel::DEFAULT,
+                        FontPreference::Fixed(crate::theme::DisplayFont::Geist),
+                        false,
+                        h.show_ribbon,
+                        false,
+                        chrome,
+                        &h.palette,
+                        &mut cmds,
+                    );
+                });
+            });
+        };
+
+        run_short(&mut h, vec![]);
+        let pos = h
+            .ctx
+            .read_response(edit_id)
+            .map(|r| Pos2::new(r.rect.min.x + 20.0, r.rect.min.y + 180.0))
+            .unwrap();
+
+        run_short(
+            &mut h,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_short(
+            &mut h,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_short(&mut h, vec![]);
+
+        let menu_rect = h.state.context_menu.menu_rect.expect("context menu open");
+        let sel_rect = h.state.context_menu.sel_rect.expect("sel_rect captured");
+        assert!(
+            !menu_rect.intersects(sel_rect),
+            "context menu {:?} covers highlighted text {:?}",
+            menu_rect,
+            sel_rect
+        );
     }
 }

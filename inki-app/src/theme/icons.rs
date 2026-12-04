@@ -200,8 +200,57 @@ pub fn icon_menu_row(
     active: bool,
     palette: &Palette,
 ) -> egui::Response {
-    let min_w = ui.available_width().max(172.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(min_w, 26.0), Sense::click());
+    icon_menu_row_sized(
+        ui,
+        icon,
+        label,
+        shortcut,
+        active,
+        palette,
+        ui.available_width().max(172.0),
+        26.0,
+        13.0,
+        15.0,
+    )
+}
+
+/// Compact menu row button for dense context menus.
+pub fn icon_menu_row_compact(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    shortcut: Option<&str>,
+    active: bool,
+    palette: &Palette,
+) -> egui::Response {
+    icon_menu_row_sized(
+        ui,
+        icon,
+        label,
+        shortcut,
+        active,
+        palette,
+        ui.available_width().clamp(168.0, 184.0),
+        21.0,
+        12.0,
+        13.5,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_menu_row_sized(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    shortcut: Option<&str>,
+    active: bool,
+    palette: &Palette,
+    width: f32,
+    height: f32,
+    font_size: f32,
+    icon_size: f32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
         let bg = if hovered || active {
@@ -219,16 +268,16 @@ pub fn icon_menu_row(
             palette.muted_foreground
         };
         let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.min.x + 14.0, rect.center().y),
-            Vec2::splat(15.0),
+            Pos2::new(rect.min.x + 13.0, rect.center().y),
+            Vec2::splat(icon_size),
         );
         paint_icon(ui.painter(), icon_rect, fg, icon);
 
         ui.painter().text(
-            Pos2::new(rect.min.x + 28.0, rect.center().y),
+            Pos2::new(rect.min.x + 26.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(13.0),
+            FontId::proportional(font_size),
             palette.foreground,
         );
 
@@ -237,7 +286,7 @@ pub fn icon_menu_row(
                 Pos2::new(rect.max.x - 8.0, rect.center().y),
                 Align2::RIGHT_CENTER,
                 sc,
-                FontId::proportional(11.5),
+                FontId::proportional((font_size - 1.5).max(10.5)),
                 palette.muted_foreground,
             );
         }
