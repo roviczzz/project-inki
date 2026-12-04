@@ -316,25 +316,11 @@ impl Palette {
     }
 }
 
-/// Returns `epaint`'s recommended tessellation configuration for smooth subpixel text and crisp UI geometry.
-///
-/// Invariant: `round_text_to_pixels` is `false` so glyphs render at true subpixel positions across
-/// 80%/100%/150% scaling without 1px snapping jitter, while `round_line_segments_to_pixels` and
-/// `round_rects_to_pixels` remain `true` for crisp borders and UI lines.
-fn recommended_tessellation_options() -> egui::epaint::TessellationOptions {
-    egui::epaint::TessellationOptions {
-        bezier_tolerance: 0.05,
-        round_text_to_pixels: false,
-        ..Default::default()
-    }
-}
-
-/// Configures `egui` fonts, subpixel text tessellation, and zoom options.
+/// Configures `egui` fonts, zoom options, and theme visuals.
 pub fn configure_egui(ctx: &Context, appearance: Appearance) {
     register_fonts(ctx);
     ctx.options_mut(|opts| {
         opts.zoom_with_keyboard = false;
-        opts.tessellation_options = recommended_tessellation_options();
     });
     apply_theme(ctx, appearance);
 }
@@ -519,22 +505,16 @@ mod tests {
     }
 
     #[test]
-    fn recommended_tessellation_uses_subpixel_text_with_snapped_geometry() {
-        let tess = recommended_tessellation_options();
-        assert!(!tess.round_text_to_pixels);
-        assert!(tess.round_line_segments_to_pixels);
-        assert!(tess.round_rects_to_pixels);
-    }
-
-    #[test]
-    fn configure_egui_applies_subpixel_tessellation_and_geist_font_tweak() {
+    fn configure_egui_uses_default_tessellation_and_geist_font_tweak() {
         let ctx = Context::default();
         configure_egui(&ctx, Appearance::default());
 
         ctx.options(|opts| {
-            assert!(!opts.tessellation_options.round_text_to_pixels);
-            assert!(opts.tessellation_options.round_line_segments_to_pixels);
-            assert!(opts.tessellation_options.round_rects_to_pixels);
+            assert_eq!(
+                opts.tessellation_options,
+                egui::epaint::TessellationOptions::default()
+            );
+            assert!(opts.tessellation_options.round_text_to_pixels);
         });
 
         let fonts = build_font_definitions();
