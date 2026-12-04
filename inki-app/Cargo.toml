@@ -1,6 +1,6 @@
 [package]
 name = "inki"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 
 [lib]
@@ -14,7 +14,7 @@ required-features = ["app"]
 
 [features]
 default = ["app"]
-app = ["dep:eframe", "dep:egui", "dep:rfd", "dep:image"]
+app = ["dep:eframe", "dep:egui", "dep:rfd", "dep:image", "dep:arboard"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -29,6 +29,7 @@ eframe = { version = "0.31", optional = true }
 egui = { version = "0.31", optional = true }
 rfd = { version = "0.15", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"], optional = true }
+arboard = { version = "3.7", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

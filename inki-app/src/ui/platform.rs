@@ -254,6 +254,82 @@ pub(super) fn open_import_dialog() -> Result<Option<(String, Vec<u8>)>, String> 
     Ok(Some((name, bytes)))
 }
 
+/// Normalized clipboard payload parsed behind the `ClipboardPort` boundary.
+/// Precedence in `SystemClipboard::read`: `Files` > `Image` > `Text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClipboardContent {
+    Files(Vec<PathBuf>),
+    Image {
+        width: usize,
+        height: usize,
+        rgba: Vec<u8>,
+    },
+    Text(String),
+}
+
+/// Narrow port isolating OS clipboard access (`arboard`) for deterministic headless tests.
+pub(super) trait ClipboardPort: Send {
+    fn read(&mut self) -> Result<Option<ClipboardContent>, String>;
+}
+
+#[derive(Default)]
+pub(super) struct SystemClipboard;
+
+impl ClipboardPort for SystemClipboard {
+    fn read(&mut self) -> Result<Option<ClipboardContent>, String> {
+        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        if let Ok(paths) = clipboard.get().file_list() {
+            if !paths.is_empty() {
+                let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+                if !files.is_empty() {
+                    return Ok(Some(ClipboardContent::Files(files)));
+                }
+                return Err(
+                    "Clipboard paths contain no files (folders cannot be pasted)".to_string(),
+                );
+            }
+        }
+        if let Ok(img) = clipboard.get_image() {
+            if img.width > 0 && img.height > 0 {
+                return Ok(Some(ClipboardContent::Image {
+                    width: img.width,
+                    height: img.height,
+                    rgba: img.bytes.into_owned(),
+                }));
+            }
+        }
+        if let Ok(text) = clipboard.get_text() {
+            if !text.is_empty() {
+                return Ok(Some(ClipboardContent::Text(text)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn encode_rgba_to_png(
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let expected = width
+        .checked_mul(height)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "Clipboard image dimensions overflow".to_string())?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return Err("Invalid clipboard image dimensions".to_string());
+    }
+    let w_u32 = u32::try_from(width).map_err(|_| "Image width too large".to_string())?;
+    let h_u32 = u32::try_from(height).map_err(|_| "Image height too large".to_string())?;
+    let mut buf = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+    encoder
+        .write_image(rgba, w_u32, h_u32, image::ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
 pub(super) fn pick_attachment_file() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .add_filter(

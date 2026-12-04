@@ -43,6 +43,7 @@ pub enum Icon {
     Close,
     Folder,
     Info,
+    Paste,
 }
 
 impl Icon {
@@ -84,6 +85,7 @@ impl Icon {
             Self::Close => "Close",
             Self::Folder => "Folder",
             Self::Info => "Info",
+            Self::Paste => "Paste",
         }
     }
 }
@@ -138,6 +140,12 @@ pub fn icon_button(
         paint_icon(ui.painter(), icon_rect, fg, icon);
     }
 
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
+    });
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
+    });
     clickable_cursor(resp).on_hover_text(tooltip)
 }
 
@@ -234,6 +242,9 @@ pub fn icon_menu_row(
             );
         }
     }
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
     clickable_cursor(resp)
 }
 
@@ -569,6 +580,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, color: Color32, icon: Ico
             painter.circle_stroke(c, 5.5 * s, stroke);
             painter.circle_filled(pt(0.0, -2.6), 0.95 * s, color);
             painter.line_segment([pt(0.0, -0.4), pt(0.0, 3.2)], stroke);
+        }
+        Icon::Paste => {
+            painter.rect_stroke(
+                Rect::from_min_max(pt(-4.2, -3.5), pt(4.2, 5.5)),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(pt(-2.0, -5.5), pt(2.0, -3.5)),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.line_segment([pt(-2.2, 0.2), pt(2.2, 0.2)], stroke);
+            painter.line_segment([pt(-2.2, 2.8), pt(1.5, 2.8)], stroke);
         }
     }
 }
