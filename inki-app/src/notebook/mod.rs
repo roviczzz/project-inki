@@ -244,6 +244,33 @@ impl Notebook {
             .and_then(|s| s.to_str())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("attachment");
+        self.import_attachment_with(file_name, |dest| {
+            std::fs::copy(src, dest)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn import_attachment_bytes(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<ImportedAttachment, String> {
+        let name = if file_name.trim().is_empty() {
+            "attachment"
+        } else {
+            file_name
+        };
+        self.import_attachment_with(name, |dest| {
+            std::fs::write(dest, bytes).map_err(|e| e.to_string())
+        })
+    }
+
+    fn import_attachment_with(
+        &self,
+        file_name: &str,
+        write_dest: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<ImportedAttachment, String> {
         let sanitized: String = file_name
             .chars()
             .map(|c| match c {
@@ -258,7 +285,7 @@ impl Notebook {
         let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
         let dest_name = format!("{short_id}-{sanitized}");
         let dest_path = attachments_dir.join(&dest_name);
-        std::fs::copy(src, &dest_path).map_err(|e| e.to_string())?;
+        write_dest(&dest_path)?;
 
         let relative_path = format!("attachments/{dest_name}");
         let is_image = has_image_extension(&sanitized);
@@ -271,8 +298,22 @@ impl Notebook {
 
     pub fn resolve_target_path(&self, target: &LinkTarget) -> Option<std::path::PathBuf> {
         match target.kind() {
-            LinkKind::Attachment => Some(self.data_dir.join(target.as_str())),
-            LinkKind::File => Some(std::path::PathBuf::from(target.as_str())),
+            LinkKind::Attachment => {
+                let mut resolved = self.data_dir.clone();
+                let mut has_segment = false;
+                for seg in target.as_str().split(['/', '\\']) {
+                    if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+                        return None;
+                    }
+                    has_segment = true;
+                    resolved.push(seg);
+                }
+                has_segment.then_some(resolved)
+            }
+            LinkKind::File => {
+                let trimmed = target.as_str().trim();
+                (!trimmed.is_empty()).then(|| std::path::PathBuf::from(trimmed))
+            }
             LinkKind::Url => None,
         }
     }

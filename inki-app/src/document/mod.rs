@@ -211,6 +211,13 @@ pub struct LinkRun {
     pub target: LinkTarget,
 }
 
+/// Validated link label + target descriptor passed to batch insertion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkInsert {
+    pub label: String,
+    pub target: LinkTarget,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectionFormatState {
     pub line_kind: Option<LineKind>,
@@ -439,28 +446,81 @@ impl RichDoc {
         self.undo.last_typing_ms = now_ms;
         self.undo.last_typing_cursor = Some(pos + delta);
 
+        self.insert_normalized_without_undo(pos, &norm, pending_marks, true);
+        self.revision += 1;
+        delta
+    }
+
+    /// Atomically replaces `selection` with `inserted` text (applying `pending_marks`)
+    /// in a single undo snapshot. Returns the post-paste caret range.
+    pub fn replace_range_with_text(
+        &mut self,
+        selection: Range<usize>,
+        inserted: &str,
+        pending_marks: InlineMarks,
+    ) -> Range<usize> {
+        let start = selection.start.min(self.char_count);
+        let end = selection.end.min(self.char_count).max(start);
+        let norm = normalize_newlines(inserted);
+        if start == end && norm.is_empty() {
+            return start..start;
+        }
+        self.push_undo(end);
+        self.undo.last_typing_ms = None;
+        self.undo.last_typing_cursor = None;
+
+        if start < end {
+            self.delete_range_without_undo(start, end);
+        }
+        let delta = if norm.is_empty() {
+            0
+        } else {
+            self.insert_normalized_without_undo(start, &norm, pending_marks, true)
+        };
+        self.revision += 1;
+        let caret = start + delta;
+        caret..caret
+    }
+
+    fn insert_normalized_without_undo(
+        &mut self,
+        pos: usize,
+        norm: &str,
+        pending_marks: InlineMarks,
+        continue_list_lines: bool,
+    ) -> usize {
+        let delta = norm.chars().count();
+        if delta == 0 {
+            return 0;
+        }
         let byte_pos = self.char_to_byte(pos);
         let line_idx = self.line_index_at_char(pos);
         let line_end_char = self.line_char_end(line_idx);
 
-        self.text.insert_str(byte_pos, &norm);
+        self.text.insert_str(byte_pos, norm);
         self.char_count += delta;
 
         let newline_count = norm.matches('\n').count();
         if newline_count > 0 {
             let cur_kind = self.lines[line_idx];
-            let next_kind = match cur_kind {
-                LineKind::Heading(_) if pos == line_end_char => LineKind::Body,
-                LineKind::BulletList
-                | LineKind::NumberedList
-                | LineKind::Blockquote
-                | LineKind::CodeBlock => cur_kind,
-                LineKind::TaskList { .. } => LineKind::TaskList { checked: false },
-                _ => LineKind::Body,
+            let next_kind = if continue_list_lines {
+                match cur_kind {
+                    LineKind::Heading(_) if pos == line_end_char => LineKind::Body,
+                    LineKind::BulletList
+                    | LineKind::NumberedList
+                    | LineKind::Blockquote
+                    | LineKind::CodeBlock => cur_kind,
+                    LineKind::TaskList { .. } => LineKind::TaskList { checked: false },
+                    _ => LineKind::Body,
+                }
+            } else {
+                LineKind::Body
             };
             let insert_at = line_idx + 1;
             for offset in 0..newline_count {
-                let kind = if offset == 0 && pos == line_end_char {
+                let kind = if !continue_list_lines {
+                    LineKind::Body
+                } else if offset == 0 && pos == line_end_char {
                     next_kind
                 } else if matches!(
                     cur_kind,
@@ -477,12 +537,12 @@ impl RichDoc {
                 };
                 self.lines.insert(insert_at + offset, kind);
             }
-        } else if self.lines.get(line_idx) == Some(&LineKind::Divider) {
+        } else if continue_list_lines && self.lines.get(line_idx) == Some(&LineKind::Divider) {
             self.lines[line_idx] = LineKind::Body;
         }
 
         let mut inherited = pending_marks;
-        if inherited.is_empty() && pos > 0 {
+        if continue_list_lines && inherited.is_empty() && pos > 0 {
             for run in &self.marks {
                 if run.range.start < pos && pos <= run.range.end {
                     inherited = run.marks;
@@ -491,16 +551,12 @@ impl RichDoc {
             }
         }
 
-        for run in &mut self.marks {
-            if run.range.start >= pos {
-                run.range.start += delta;
-                run.range.end += delta;
-            } else if run.range.end > pos {
-                run.range.end += delta;
-            }
+        self.shift_marks_on_insert(pos, delta);
+        if continue_list_lines {
+            self.shift_links_without_trailing_extend(pos, delta);
+        } else {
+            self.shift_links_on_insert(pos, delta);
         }
-
-        self.shift_links_without_trailing_extend(pos, delta);
 
         if !inherited.is_empty() {
             self.marks.push(MarkRun {
@@ -510,7 +566,6 @@ impl RichDoc {
             self.normalize_marks();
         }
 
-        self.revision += 1;
         delta
     }
 
@@ -618,57 +673,95 @@ impl RichDoc {
         true
     }
 
+    /// Atomically replaces `selection` with `items` separated by `separator` in a single
+    /// undo snapshot. Preserves existing selected text when `items.len() == 1`, `selection`
+    /// is non-empty, and `items[0].label.trim().is_empty()`.
+    pub fn insert_links(
+        &mut self,
+        selection: Range<usize>,
+        items: &[LinkInsert],
+        separator: &str,
+    ) -> Range<usize> {
+        let start = selection.start.min(self.char_count);
+        let end = selection.end.min(self.char_count).max(start);
+        if items.is_empty() {
+            return start..start;
+        }
+
+        self.push_undo(end);
+        self.undo.last_typing_ms = None;
+        self.undo.last_typing_cursor = None;
+
+        if items.len() == 1 && start < end && items[0].label.trim().is_empty() {
+            let link_range = start..end;
+            self.links
+                .retain(|l| l.range.end <= link_range.start || l.range.start >= link_range.end);
+            self.links.push(LinkRun {
+                range: link_range.clone(),
+                target: items[0].target.clone(),
+            });
+            self.normalize_links();
+            self.revision += 1;
+            return link_range;
+        }
+
+        if start < end {
+            self.delete_range_without_undo(start, end);
+        }
+
+        let norm_sep = normalize_newlines(separator);
+        let mut cursor = start;
+        let mut new_links = Vec::with_capacity(items.len());
+
+        for (idx, item) in items.iter().enumerate() {
+            if idx > 0 && !norm_sep.is_empty() {
+                cursor += self.insert_normalized_without_undo(
+                    cursor,
+                    &norm_sep,
+                    InlineMarks::NONE,
+                    false,
+                );
+            }
+            let trimmed = item.label.trim();
+            let text_to_insert = if trimmed.is_empty() {
+                item.target.as_str()
+            } else {
+                trimmed
+            };
+            let norm = normalize_newlines(text_to_insert);
+            let delta =
+                self.insert_normalized_without_undo(cursor, &norm, InlineMarks::NONE, false);
+            let run_range = cursor..(cursor + delta);
+            new_links.push(LinkRun {
+                range: run_range,
+                target: item.target.clone(),
+            });
+            cursor += delta;
+        }
+
+        let total_range = start..cursor;
+        self.links
+            .retain(|l| l.range.end <= total_range.start || l.range.start >= total_range.end);
+        self.links.extend(new_links);
+        self.normalize_links();
+        self.revision += 1;
+        total_range
+    }
+
     pub fn insert_link(
         &mut self,
         selection: Range<usize>,
         label: &str,
         target: LinkTarget,
     ) -> Range<usize> {
-        let start = selection.start.min(self.char_count);
-        let end = selection.end.min(self.char_count).max(start);
-        let trimmed_label = label.trim();
-
-        self.push_undo(end);
-        self.undo.last_typing_ms = None;
-        self.undo.last_typing_cursor = None;
-
-        let link_range = if start < end && trimmed_label.is_empty() {
-            start..end
-        } else {
-            let text_to_insert = if trimmed_label.is_empty() {
-                target.as_str()
-            } else {
-                trimmed_label
-            };
-            if start < end {
-                self.delete_range_without_undo(start, end);
-            }
-            let norm = normalize_newlines(text_to_insert);
-            let delta = norm.chars().count();
-            let byte_pos = self.char_to_byte(start);
-            self.text.insert_str(byte_pos, &norm);
-            self.char_count += delta;
-            let nl_count = norm.matches('\n').count();
-            if nl_count > 0 {
-                let line_idx = self.line_index_at_char(start);
-                for offset in 0..nl_count {
-                    self.lines.insert(line_idx + 1 + offset, LineKind::Body);
-                }
-            }
-            self.shift_marks_on_insert(start, delta);
-            self.shift_links_on_insert(start, delta);
-            start..(start + delta)
-        };
-
-        self.links
-            .retain(|l| l.range.end <= link_range.start || l.range.start >= link_range.end);
-        self.links.push(LinkRun {
-            range: link_range.clone(),
-            target,
-        });
-        self.normalize_links();
-        self.revision += 1;
-        link_range
+        self.insert_links(
+            selection,
+            &[LinkInsert {
+                label: label.to_owned(),
+                target,
+            }],
+            "",
+        )
     }
 
     pub fn remove_link_at(&mut self, selection: Range<usize>) -> bool {

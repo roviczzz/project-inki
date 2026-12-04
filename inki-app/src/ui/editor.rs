@@ -1,10 +1,11 @@
 use super::{
-    platform,
+    attachments::{self, PhotoCache},
+    platform::{self, ClipboardContent, ClipboardPort, SystemClipboard},
     rich_text::{self, EditorViewOptions},
     UiCommand,
 };
-use crate::document::{FormatCommand, InlineMarks, LineKind, LinkTarget};
-use crate::notebook::{ExportFormat, LabelId, NoteId, Notebook};
+use crate::document::{FormatCommand, InlineMarks, LineKind, LinkInsert, LinkTarget};
+use crate::notebook::{ExportFormat, ImportedAttachment, LabelId, NoteId, Notebook};
 use crate::theme::{
     icon_button, icon_menu_button, icon_menu_row, mod_key, FontPreference, FrameScale, Icon,
     Palette, ZoomLevel, ZoomOp, ZoomState,
@@ -17,13 +18,20 @@ enum EditorAction {
     Format(FormatCommand),
     AddLink,
     ImportAttachment,
+    Paste,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ShortcutSpec {
+    label: &'static str,
+    key: egui::Key,
 }
 
 struct EditorActionSpec {
     action: EditorAction,
     icon: Icon,
     label: &'static str,
-    shortcut: Option<&'static str>,
+    shortcut: Option<ShortcutSpec>,
     ribbon_group: Option<u8>,
     in_overflow: bool,
     in_selection_bar: bool,
@@ -31,6 +39,19 @@ struct EditorActionSpec {
 }
 
 const EDITOR_ACTION_SPECS: &[EditorActionSpec] = &[
+    EditorActionSpec {
+        action: EditorAction::Paste,
+        icon: Icon::Paste,
+        label: "Paste",
+        shortcut: Some(ShortcutSpec {
+            label: "V",
+            key: egui::Key::V,
+        }),
+        ribbon_group: None,
+        in_overflow: false,
+        in_selection_bar: false,
+        context_group: Some(0),
+    },
     EditorActionSpec {
         action: EditorAction::Format(FormatCommand::Heading1),
         icon: Icon::Heading1,
@@ -65,7 +86,10 @@ const EDITOR_ACTION_SPECS: &[EditorActionSpec] = &[
         action: EditorAction::Format(FormatCommand::Bold),
         icon: Icon::Bold,
         label: "Bold",
-        shortcut: Some("B"),
+        shortcut: Some(ShortcutSpec {
+            label: "B",
+            key: egui::Key::B,
+        }),
         ribbon_group: Some(2),
         in_overflow: false,
         in_selection_bar: true,
@@ -75,7 +99,10 @@ const EDITOR_ACTION_SPECS: &[EditorActionSpec] = &[
         action: EditorAction::Format(FormatCommand::Italic),
         icon: Icon::Italic,
         label: "Italic",
-        shortcut: Some("I"),
+        shortcut: Some(ShortcutSpec {
+            label: "I",
+            key: egui::Key::I,
+        }),
         ribbon_group: Some(2),
         in_overflow: false,
         in_selection_bar: true,
@@ -182,7 +209,6 @@ struct LinkDialogState {
     is_image: bool,
 }
 
-#[derive(Default)]
 pub(super) struct EditorState {
     last_note_id: Option<NoteId>,
     last_selection: Range<usize>,
@@ -190,6 +216,38 @@ pub(super) struct EditorState {
     pending_restore_selection: Option<Range<usize>>,
     pending_focus_editor: bool,
     link_dialog: LinkDialogState,
+    photo_cache: PhotoCache,
+    clipboard: Box<dyn ClipboardPort>,
+    command_was_down: bool,
+    paste_handled_on_press: bool,
+}
+
+impl Default for EditorState {
+    fn default() -> Self {
+        Self {
+            last_note_id: None,
+            last_selection: 0..0,
+            pending_marks: InlineMarks::NONE,
+            pending_restore_selection: None,
+            pending_focus_editor: false,
+            link_dialog: LinkDialogState::default(),
+            photo_cache: PhotoCache::default(),
+            clipboard: Box::new(SystemClipboard),
+            command_was_down: false,
+            paste_handled_on_press: false,
+        }
+    }
+}
+
+impl EditorState {
+    fn commit_selection(&mut self, range: Range<usize>, clear_marks: bool) {
+        self.last_selection = range.clone();
+        self.pending_restore_selection = Some(range);
+        self.pending_focus_editor = true;
+        if clear_marks {
+            self.pending_marks = InlineMarks::NONE;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +279,8 @@ pub(super) fn show(
     palette: &Palette,
     out_cmds: &mut Vec<UiCommand>,
 ) -> EditorFrameOutcome {
+    state.photo_cache.sync_selected_note(notebook.selected_id());
+
     let Some(sel_id) = notebook.selected_id().cloned() else {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
@@ -445,6 +505,12 @@ pub(super) fn show(
 
     ui.add_space(6.0);
 
+    if !overlays_open && !state.link_dialog.open {
+        let edit_id = rich_text::editor_widget_id(&sel_id);
+        handle_editor_shortcuts_and_paste(ui.ctx(), edit_id, notebook, state, out_cmds);
+        handle_dropped_files(ui, notebook, state, palette, out_cmds);
+    }
+
     let view_opts = EditorViewOptions {
         zoom: zoom.editor_zoom(),
         display_font,
@@ -470,45 +536,15 @@ pub(super) fn show(
                     )
                 });
 
-                if let Some(note) = notebook.selected() {
-                    let links = note.body().links();
-                    if !links.is_empty() {
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("Links & Attachments:")
-                                    .small()
-                                    .color(palette.muted_foreground),
-                            );
-                            for (idx, link) in links.iter().enumerate() {
-                                let label = link
-                                    .target
-                                    .as_str()
-                                    .rsplit(['/', '\\'])
-                                    .next()
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(link.target.as_str());
-                                let prefix = if link.target.is_image() {
-                                    "Photo: "
-                                } else {
-                                    ""
-                                };
-                                let btn = egui::Button::new(
-                                    RichText::new(format!("{prefix}{label}")).small(),
-                                )
-                                .fill(palette.muted)
-                                .stroke(Stroke::new(1.0_f32, palette.border))
-                                .corner_radius(6.0);
-                                if ui.add(btn).on_hover_text(link.target.as_str()).clicked() {
-                                    out_cmds.push(UiCommand::OpenTarget(link.target.clone()));
-                                }
-                                let _ = idx;
-                            }
-                        });
-                    }
-                }
+                attachments::show_attachments_section(
+                    ui,
+                    &sel_id,
+                    notebook,
+                    &mut state.photo_cache,
+                    zoom.editor_zoom(),
+                    palette,
+                    out_cmds,
+                );
                 res
             })
         })
@@ -520,8 +556,8 @@ pub(super) fn show(
         }
 
         out.response.context_menu(|ui| {
-            for group in [1u8, 2u8, 3u8, 4u8] {
-                if group > 1 {
+            for group in [0u8, 1u8, 2u8, 3u8, 4u8] {
+                if group > 0 {
                     ui.separator();
                 }
                 for spec in EDITOR_ACTION_SPECS
@@ -529,7 +565,7 @@ pub(super) fn show(
                     .filter(|s| s.context_group == Some(group))
                 {
                     let is_active = is_action_active(spec.action, sel_format, state.pending_marks);
-                    let shortcut_text = spec.shortcut.map(|s| format!("{}+{s}", mod_key()));
+                    let shortcut_text = spec.shortcut.map(|s| format!("{}+{}", mod_key(), s.label));
                     if icon_menu_row(
                         ui,
                         spec.icon,
@@ -612,7 +648,7 @@ fn show_formatting_ribbon(
             {
                 let is_active = is_action_active(spec.action, sel_format, state.pending_marks);
                 let tip = match spec.shortcut {
-                    Some(sc) => format!("{} ({}+{sc})", spec.label, mod_key()),
+                    Some(sc) => format!("{} ({}+{})", spec.label, mod_key(), sc.label),
                     None => spec.label.to_string(),
                 };
                 if icon_button(ui, spec.icon, &tip, is_active, palette).clicked() {
@@ -783,30 +819,290 @@ fn dispatch_editor_action(
                 target: String::new(),
                 is_image: false,
             };
+            state.pending_focus_editor = false;
+            state.pending_restore_selection = None;
         }
         EditorAction::ImportAttachment => {
             if let Some(src_path) = platform::pick_attachment_file() {
-                match notebook.import_attachment(&src_path) {
-                    Ok(att) => {
-                        let sel = state.last_selection.clone();
-                        let target = LinkTarget::attachment(att.relative_path, att.is_image);
-                        let new_range = notebook
-                            .edit_selected(|draft| {
-                                draft.body_mut().insert_link(sel, &att.display_name, target)
-                            })
-                            .unwrap_or(0..0);
-                        state.last_selection = new_range.end..new_range.end;
-                        state.pending_restore_selection = Some(state.last_selection.clone());
-                        state.pending_focus_editor = true;
+                import_attachment_from_path(notebook, state, &src_path, out_cmds);
+            }
+        }
+        EditorAction::Paste => match state.clipboard.read() {
+            Ok(Some(content)) => apply_clipboard_content(notebook, state, content, out_cmds),
+            Ok(None) => {}
+            Err(err) => out_cmds.push(UiCommand::ShowBanner(format!(
+                "Clipboard read failed: {err}"
+            ))),
+        },
+    }
+}
+
+fn insert_imported_attachments(
+    notebook: &mut Notebook,
+    state: &mut EditorState,
+    attachments: Vec<ImportedAttachment>,
+) {
+    if attachments.is_empty() {
+        return;
+    }
+    let items: Vec<LinkInsert> = attachments
+        .into_iter()
+        .map(|att| LinkInsert {
+            label: att.display_name,
+            target: LinkTarget::attachment(att.relative_path, att.is_image),
+        })
+        .collect();
+    let sel = state.last_selection.clone();
+    let new_range = notebook
+        .edit_selected(|draft| draft.body_mut().insert_links(sel, &items, " "))
+        .unwrap_or(0..0);
+    state.commit_selection(new_range.end..new_range.end, true);
+}
+
+fn import_attachment_from_path(
+    notebook: &mut Notebook,
+    state: &mut EditorState,
+    src_path: &std::path::Path,
+    out_cmds: &mut Vec<UiCommand>,
+) {
+    match notebook.import_attachment(src_path) {
+        Ok(att) => insert_imported_attachments(notebook, state, vec![att]),
+        Err(err) => {
+            out_cmds.push(UiCommand::ShowBanner(format!(
+                "Attachment import failed: {err}"
+            )));
+        }
+    }
+}
+
+fn apply_clipboard_content(
+    notebook: &mut Notebook,
+    state: &mut EditorState,
+    content: ClipboardContent,
+    out_cmds: &mut Vec<UiCommand>,
+) {
+    match content {
+        ClipboardContent::Text(text) => {
+            if text.is_empty() {
+                let sel = state.last_selection.clone();
+                state.commit_selection(sel, false);
+                return;
+            }
+            let sel = state.last_selection.clone();
+            let marks = state.pending_marks;
+            let new_range = notebook
+                .edit_selected(|draft| draft.body_mut().replace_range_with_text(sel, &text, marks))
+                .unwrap_or(0..0);
+            state.commit_selection(new_range, true);
+        }
+        ClipboardContent::Image {
+            width,
+            height,
+            rgba,
+        } => match platform::encode_rgba_to_png(width, height, &rgba)
+            .and_then(|png| notebook.import_attachment_bytes("pasted-image.png", &png))
+        {
+            Ok(att) => insert_imported_attachments(notebook, state, vec![att]),
+            Err(err) => {
+                out_cmds.push(UiCommand::ShowBanner(format!(
+                    "Clipboard image paste failed: {err}"
+                )));
+            }
+        },
+        ClipboardContent::Files(paths) => {
+            let mut imported = Vec::with_capacity(paths.len());
+            let mut failures = Vec::new();
+            for path in paths {
+                match notebook.import_attachment(&path) {
+                    Ok(att) => imported.push(att),
+                    Err(err) => failures.push(format!("{}: {err}", path.display())),
+                }
+            }
+            insert_imported_attachments(notebook, state, imported);
+            if !failures.is_empty() {
+                out_cmds.push(UiCommand::ShowBanner(format!(
+                    "Attachment import failed: {}",
+                    failures.join("; ")
+                )));
+            }
+        }
+    }
+}
+
+fn handle_editor_shortcuts_and_paste(
+    ctx: &egui::Context,
+    edit_id: Id,
+    notebook: &mut Notebook,
+    state: &mut EditorState,
+    out_cmds: &mut Vec<UiCommand>,
+) -> bool {
+    let cmd_now = ctx.input(|i| i.modifiers.command);
+    if !ctx.memory(|m| m.has_focus(edit_id)) {
+        state.command_was_down = cmd_now;
+        state.paste_handled_on_press = false;
+        return false;
+    }
+
+    for spec in EDITOR_ACTION_SPECS {
+        let Some(sc) = spec.shortcut else {
+            continue;
+        };
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(sc.key)) {
+            if spec.action == EditorAction::Paste {
+                state.paste_handled_on_press = true;
+                match state.clipboard.read() {
+                    Ok(Some(content)) => {
+                        ctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+                            i.events.retain(|e| !matches!(e, egui::Event::Paste(_)));
+                        });
+                        apply_clipboard_content(notebook, state, content, out_cmds);
+                        state.command_was_down = cmd_now;
+                        return true;
+                    }
+                    Ok(None) => {
+                        state.command_was_down = cmd_now;
+                        return false;
                     }
                     Err(err) => {
+                        ctx.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+                            i.events.retain(|e| !matches!(e, egui::Event::Paste(_)));
+                        });
                         out_cmds.push(UiCommand::ShowBanner(format!(
-                            "Attachment import failed: {err}"
+                            "Clipboard read failed: {err}"
                         )));
+                        state.command_was_down = cmd_now;
+                        return true;
                     }
+                }
+            } else {
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::COMMAND, sc.key);
+                });
+                dispatch_editor_action(spec.action, notebook, state, out_cmds);
+                state.command_was_down = cmd_now;
+                return true;
+            }
+        }
+    }
+
+    let pasted_text = ctx.input_mut(|i| {
+        let mut found: Option<String> = None;
+        i.events.retain(|e| {
+            if let egui::Event::Paste(text) = e {
+                if found.is_none() {
+                    found = Some(text.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        found
+    });
+    if let Some(text) = pasted_text {
+        state.paste_handled_on_press = true;
+        let content = match state.clipboard.read() {
+            Ok(Some(c @ (ClipboardContent::Files(_) | ClipboardContent::Image { .. }))) => c,
+            _ => ClipboardContent::Text(text),
+        };
+        apply_clipboard_content(notebook, state, content, out_cmds);
+        state.command_was_down = cmd_now;
+        return true;
+    }
+
+    // `egui-winit` intercepts `Cmd/Ctrl+V` on key-down and emits nothing when the clipboard
+    // holds non-text data (images or files); catch the corresponding `Key::V` release here.
+    if ctx.input(|i| i.key_released(egui::Key::V)) {
+        let already_handled = std::mem::take(&mut state.paste_handled_on_press);
+        if !already_handled && (cmd_now || state.command_was_down) {
+            state.command_was_down = cmd_now;
+            match state.clipboard.read() {
+                Ok(Some(content)) => {
+                    apply_clipboard_content(notebook, state, content, out_cmds);
+                    return true;
+                }
+                Ok(None) => return false,
+                Err(err) => {
+                    out_cmds.push(UiCommand::ShowBanner(format!(
+                        "Clipboard read failed: {err}"
+                    )));
+                    return true;
                 }
             }
         }
+    }
+
+    state.command_was_down = cmd_now;
+    false
+}
+
+fn handle_dropped_files(
+    ui: &mut egui::Ui,
+    notebook: &mut Notebook,
+    state: &mut EditorState,
+    palette: &Palette,
+    out_cmds: &mut Vec<UiCommand>,
+) {
+    let is_hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+    if is_hovering {
+        let rect = ui.max_rect().shrink(8.0);
+        egui::Area::new(Id::new("editor-drop-overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(palette.popover.gamma_multiply(0.92))
+                    .stroke(Stroke::new(2.0_f32, palette.accent))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(18, 12))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Drop photo or file to attach")
+                                .strong()
+                                .color(palette.foreground),
+                        );
+                    });
+            });
+    }
+
+    let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
+    if dropped.is_empty() {
+        return;
+    }
+
+    let mut imported = Vec::with_capacity(dropped.len());
+    let mut failures = Vec::new();
+    for file in dropped {
+        if let Some(path) = file.path {
+            if !path.is_file() {
+                failures.push(format!("{}: not a file", path.display()));
+                continue;
+            }
+            match notebook.import_attachment(&path) {
+                Ok(att) => imported.push(att),
+                Err(err) => failures.push(format!("{}: {err}", path.display())),
+            }
+        } else if let Some(bytes) = file.bytes {
+            let name = if file.name.trim().is_empty() {
+                "dropped-attachment"
+            } else {
+                file.name.as_str()
+            };
+            match notebook.import_attachment_bytes(name, &bytes) {
+                Ok(att) => imported.push(att),
+                Err(err) => failures.push(format!("{name}: {err}")),
+            }
+        }
+    }
+
+    insert_imported_attachments(notebook, state, imported);
+    if !failures.is_empty() {
+        out_cmds.push(UiCommand::ShowBanner(format!(
+            "Drop attachment failed: {}",
+            failures.join("; ")
+        )));
     }
 }
 
@@ -951,7 +1247,7 @@ fn is_action_active(
             }
         }
         EditorAction::AddLink => sel_format.is_some_and(|s| s.has_link),
-        EditorAction::ImportAttachment => false,
+        EditorAction::ImportAttachment | EditorAction::Paste => false,
     }
 }
 
@@ -1121,5 +1417,750 @@ mod tests {
         let tall_body = tall_out.body_editor_rect.expect("tall body rect");
         assert!(tall_body.height() > 400.0);
         assert!(tall_body.width() + 8.0 <= 700.5);
+    }
+
+    struct MockClipboard {
+        next: Result<Option<ClipboardContent>, String>,
+    }
+
+    impl MockClipboard {
+        fn empty() -> Self {
+            Self { next: Ok(None) }
+        }
+
+        fn with_content(content: ClipboardContent) -> Self {
+            Self {
+                next: Ok(Some(content)),
+            }
+        }
+    }
+
+    impl ClipboardPort for MockClipboard {
+        fn read(&mut self) -> Result<Option<ClipboardContent>, String> {
+            self.next.clone()
+        }
+    }
+
+    struct TestEditorHarness {
+        _dir: tempfile::TempDir,
+        notebook: Notebook,
+        state: EditorState,
+        zoom: ZoomState,
+        palette: Palette,
+        ctx: egui::Context,
+        show_ribbon: bool,
+    }
+
+    impl TestEditorHarness {
+        fn new(body_md: &str) -> Self {
+            let dir = tempdir().unwrap();
+            let mut notebook = Notebook::open(dir.path()).unwrap();
+            let (_, doc) = RichDoc::from_markdown(body_md);
+            notebook.add_note(Some("Ribbon Test Note"), doc, &LabelId::ALL);
+            let ctx = egui::Context::default();
+            configure_egui(&ctx, Appearance::default());
+            ctx.enable_accesskit();
+            let state = EditorState {
+                clipboard: Box::new(MockClipboard::empty()),
+                ..Default::default()
+            };
+            let mut harness = Self {
+                _dir: dir,
+                notebook,
+                state,
+                zoom: ZoomState::new(ZoomLevel::DEFAULT),
+                palette: Palette::for_mode(ThemeMode::Light),
+                ctx,
+                show_ribbon: true,
+            };
+            harness.run_frame(vec![]);
+            harness
+        }
+
+        fn set_clipboard(&mut self, content: ClipboardContent) {
+            self.state.clipboard = Box::new(MockClipboard::with_content(content));
+        }
+
+        fn right_click_body_editor(&mut self) {
+            let (_, _) = self.run_frame(vec![]);
+            let sel_id = self.notebook.selected_id().unwrap().clone();
+            let edit_id = rich_text::editor_widget_id(&sel_id);
+            let pos = self
+                .ctx
+                .read_response(edit_id)
+                .map(|r| r.rect.center())
+                .unwrap_or(Pos2::new(200.0, 260.0));
+            let _ = self.run_frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let _ = self.run_frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+
+        fn run_frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Vec<UiCommand>) {
+            let mut cmds = Vec::new();
+            let chrome = ChromeRibbonState {
+                is_compact: false,
+                mobile_drawer_open: false,
+                palette_open: false,
+            };
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let full = self.ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(
+                        ui,
+                        &mut self.notebook,
+                        &mut self.state,
+                        &mut self.zoom,
+                        ZoomLevel::DEFAULT,
+                        FontPreference::Fixed(crate::theme::DisplayFont::Geist),
+                        false,
+                        self.show_ribbon,
+                        false,
+                        chrome,
+                        &self.palette,
+                        &mut cmds,
+                    );
+                });
+            });
+            (full, cmds)
+        }
+
+        fn find_node_center(output: &egui::FullOutput, name_substr: &str) -> Pos2 {
+            let update = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("accesskit update enabled");
+            let mut fallback: Option<Pos2> = None;
+            for (_id, node) in &update.nodes {
+                let exact = node.label() == Some(name_substr);
+                let matches_label = node.label().is_some_and(|l| l.contains(name_substr));
+                let matches_desc = node.description().is_some_and(|d| d.contains(name_substr));
+                if exact || matches_label || matches_desc {
+                    if let Some(bounds) = node.bounds() {
+                        let center = Pos2::new(
+                            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+                        );
+                        if exact {
+                            return center;
+                        }
+                        if fallback.is_none() {
+                            fallback = Some(center);
+                        }
+                    }
+                }
+            }
+            let labels: Vec<String> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| n.label().map(|s| s.to_string()))
+                .collect();
+            fallback.unwrap_or_else(|| {
+                panic!("could not find accesskit node matching {name_substr:?}; labels={labels:?}")
+            })
+        }
+
+        fn click_at(&mut self, pos: Pos2) -> Vec<UiCommand> {
+            let (_, cmds1) = self.run_frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let (_, cmds2) = self.run_frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let (mut cmds1, _) = (cmds1, ());
+            cmds1.extend(cmds2);
+            cmds1
+        }
+
+        fn click_button(&mut self, name_substr: &str) -> Vec<UiCommand> {
+            let (out, _) = self.run_frame(vec![]);
+            let pos = Self::find_node_center(&out, name_substr);
+            self.click_at(pos)
+        }
+
+        fn select_range(&mut self, range: Range<usize>) {
+            let sel_id = self.notebook.selected_id().unwrap().clone();
+            let edit_id = rich_text::editor_widget_id(&sel_id);
+            self.state.last_selection = range.clone();
+            self.state.pending_restore_selection = Some(range.clone());
+            self.state.pending_focus_editor = true;
+            self.run_frame(vec![]);
+            let focused_after_1 = self.ctx.memory(|m| m.has_focus(edit_id));
+            self.run_frame(vec![]);
+            let focused_after_2 = self.ctx.memory(|m| m.has_focus(edit_id));
+            assert_eq!(
+                self.state.last_selection, range,
+                "select_range must persist across frames (focused1={focused_after_1}, focused2={focused_after_2})"
+            );
+        }
+    }
+
+    #[test]
+    fn ribbon_formatting_buttons_apply_marks_and_block_styles() {
+        let mut h = TestEditorHarness::new("hello world");
+        h.select_range(0..5);
+        h.click_button("Bold");
+
+        let note = h.notebook.selected().unwrap();
+        let fmt = note.body().selection_format_state(0..5);
+        assert!(
+            fmt.marks.has(InlineMarks::BOLD),
+            "Bold button should apply bold mark"
+        );
+
+        h.select_range(0..5);
+        h.click_button("Header 1");
+        let fmt = h
+            .notebook
+            .selected()
+            .unwrap()
+            .body()
+            .selection_format_state(0..5);
+        assert_eq!(
+            fmt.line_kind,
+            Some(LineKind::Heading(crate::document::HeadingLevel::H1))
+        );
+
+        h.select_range(0..0);
+        h.click_button("Italic");
+        assert!(
+            h.state.pending_marks.has(InlineMarks::ITALIC),
+            "Italic on empty selection should toggle pending mark"
+        );
+
+        h.select_range(6..11);
+        h.click_button("Bulleted List");
+        let fmt = h
+            .notebook
+            .selected()
+            .unwrap()
+            .body()
+            .selection_format_state(6..11);
+        assert_eq!(fmt.line_kind, Some(LineKind::BulletList));
+    }
+
+    #[test]
+    fn ribbon_zoom_controls_update_editor_zoom() {
+        let mut h = TestEditorHarness::new("zoom test");
+        assert_eq!(h.zoom.editor_zoom(), ZoomLevel::DEFAULT);
+
+        h.click_button("Zoom In");
+        assert!(h.zoom.editor_zoom().percent() > ZoomLevel::DEFAULT.percent());
+
+        h.click_button("110%");
+        assert_eq!(h.zoom.editor_zoom(), ZoomLevel::DEFAULT);
+
+        h.click_button("Zoom Out");
+        assert!(h.zoom.editor_zoom().percent() < ZoomLevel::DEFAULT.percent());
+    }
+
+    #[test]
+    fn ribbon_add_link_opens_modal_keeps_modal_focus_and_inserts_link() {
+        let mut h = TestEditorHarness::new("visit docs here");
+        h.select_range(6..10); // "docs"
+        h.click_button("Add Link");
+
+        assert!(h.state.link_dialog.open, "Add Link should open link dialog");
+        assert_eq!(h.state.link_dialog.label, "docs");
+        assert!(
+            !h.state.pending_focus_editor,
+            "Add Link must not steal focus back to body editor while modal is open"
+        );
+
+        h.state.link_dialog.target = "https://example.com".to_string();
+        let cmds = h.click_button("Insert");
+        assert!(cmds.is_empty());
+        assert!(!h.state.link_dialog.open, "Insert should close link dialog");
+
+        let note = h.notebook.selected().unwrap();
+        let links = note.body().links();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target.as_str(), "https://example.com");
+
+        // Clicking the rendered link pill at the bottom emits OpenTarget.
+        let open_cmds = h.click_button("example.com");
+        assert!(matches!(
+            open_cmds.as_slice(),
+            [UiCommand::OpenTarget(t)] if t.as_str() == "https://example.com"
+        ));
+    }
+
+    #[test]
+    fn ribbon_import_attachment_stores_file_and_inserts_link() {
+        let mut h = TestEditorHarness::new("notes: ");
+        h.state.last_selection = 7..7;
+
+        let src_dir = tempdir().unwrap();
+        let img_path = src_dir.path().join("diagram.png");
+        std::fs::write(&img_path, b"fake-png-bytes").unwrap();
+
+        let mut cmds = Vec::new();
+        import_attachment_from_path(&mut h.notebook, &mut h.state, &img_path, &mut cmds);
+        assert!(cmds.is_empty());
+
+        let note = h.notebook.selected().unwrap();
+        let links = note.body().links();
+        assert_eq!(links.len(), 1);
+        assert_eq!(
+            links[0].target.kind(),
+            crate::document::LinkKind::Attachment
+        );
+        assert!(links[0].target.is_image());
+        assert!(note.body().as_str().contains("diagram.png"));
+        let stored = h.notebook.resolve_target_path(&links[0].target).unwrap();
+        assert!(stored.exists(), "imported attachment must exist on disk");
+
+        // Missing file emits ShowBanner error.
+        let missing = src_dir.path().join("does-not-exist.pdf");
+        import_attachment_from_path(&mut h.notebook, &mut h.state, &missing, &mut cmds);
+        assert!(matches!(
+            cmds.as_slice(),
+            [UiCommand::ShowBanner(msg)] if msg.contains("Attachment import failed")
+        ));
+    }
+
+    #[test]
+    fn paste_image_from_clipboard_saves_png_attachment_and_inserts_link() {
+        let mut h = TestEditorHarness::new("see screenshot:");
+        let end = h.notebook.selected().unwrap().body().char_len();
+        h.select_range(end..end);
+        h.set_clipboard(ClipboardContent::Image {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+            ],
+        });
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+            focused: true,
+            modifiers: egui::Modifiers::COMMAND,
+            events: vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let mut cmds = Vec::new();
+        let chrome = ChromeRibbonState {
+            is_compact: false,
+            mobile_drawer_open: false,
+            palette_open: false,
+        };
+        let _ = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(
+                    ui,
+                    &mut h.notebook,
+                    &mut h.state,
+                    &mut h.zoom,
+                    ZoomLevel::DEFAULT,
+                    FontPreference::Fixed(crate::theme::DisplayFont::Geist),
+                    false,
+                    h.show_ribbon,
+                    false,
+                    chrome,
+                    &h.palette,
+                    &mut cmds,
+                );
+            });
+        });
+
+        assert!(cmds.is_empty());
+        let note = h.notebook.selected().unwrap();
+        let links = note.body().links();
+        assert_eq!(links.len(), 1);
+        assert_eq!(
+            links[0].target.kind(),
+            crate::document::LinkKind::Attachment
+        );
+        assert!(links[0].target.is_image());
+
+        let stored = h.notebook.resolve_target_path(&links[0].target).unwrap();
+        let saved_bytes = std::fs::read(&stored).unwrap();
+        assert!(
+            saved_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "pasted clipboard image must be saved as valid PNG"
+        );
+    }
+
+    #[test]
+    fn paste_files_from_clipboard_imports_attachments_and_reverts_in_one_undo() {
+        let mut h = TestEditorHarness::new("files:");
+        let end = h.notebook.selected().unwrap().body().char_len();
+        h.select_range(end..end);
+
+        let src_dir = tempdir().unwrap();
+        let img_path = src_dir.path().join("shot.png");
+        let doc_path = src_dir.path().join("report.pdf");
+        let png = platform::encode_rgba_to_png(2, 2, &[255; 16]).unwrap();
+        std::fs::write(&img_path, png).unwrap();
+        std::fs::write(&doc_path, b"%PDF-1.4 test").unwrap();
+
+        h.set_clipboard(ClipboardContent::Files(vec![img_path, doc_path]));
+        h.right_click_body_editor();
+        let cmds = h.click_button("Paste");
+        assert!(cmds.is_empty());
+
+        let note = h.notebook.selected().unwrap();
+        let links = note.body().links();
+        assert_eq!(links.len(), 2);
+        assert!(links[0].target.is_image());
+        assert!(!links[1].target.is_image());
+        assert!(note.body().as_str().contains("shot.png report.pdf"));
+
+        // A single undo reverts both pasted files and the separator.
+        let undone = h.notebook.edit_selected(|draft| draft.body_mut().undo());
+        assert!(undone.flatten().is_some());
+        let note_after = h.notebook.selected().unwrap();
+        assert_eq!(note_after.body().as_str(), "files:");
+        assert!(note_after.body().links().is_empty());
+    }
+
+    #[test]
+    fn paste_text_replaces_selection_in_one_undo_step() {
+        let mut h = TestEditorHarness::new("hello old world");
+        h.select_range(6..9); // "old"
+        h.set_clipboard(ClipboardContent::Text("new".to_string()));
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+            focused: true,
+            modifiers: egui::Modifiers::COMMAND,
+            events: vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let mut cmds = Vec::new();
+        let chrome = ChromeRibbonState {
+            is_compact: false,
+            mobile_drawer_open: false,
+            palette_open: false,
+        };
+        let _ = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(
+                    ui,
+                    &mut h.notebook,
+                    &mut h.state,
+                    &mut h.zoom,
+                    ZoomLevel::DEFAULT,
+                    FontPreference::Fixed(crate::theme::DisplayFont::Geist),
+                    false,
+                    h.show_ribbon,
+                    false,
+                    chrome,
+                    &h.palette,
+                    &mut cmds,
+                );
+            });
+        });
+
+        assert!(cmds.is_empty());
+        assert_eq!(
+            h.notebook.selected().unwrap().body().as_str(),
+            "hello new world"
+        );
+        h.notebook.edit_selected(|draft| draft.body_mut().undo());
+        assert_eq!(
+            h.notebook.selected().unwrap().body().as_str(),
+            "hello old world"
+        );
+    }
+
+    #[test]
+    fn photo_attachments_render_in_prose_column_cache_failures_and_evict_on_note_switch() {
+        let mut h = TestEditorHarness::new("gallery:");
+        let end = h.notebook.selected().unwrap().body().char_len();
+        h.select_range(end..end);
+
+        let src_dir = tempdir().unwrap();
+        let img_path = src_dir.path().join("photo.png");
+        let png = platform::encode_rgba_to_png(4, 2, &[200; 32]).unwrap();
+        std::fs::write(&img_path, png).unwrap();
+
+        let mut cmds = Vec::new();
+        import_attachment_from_path(&mut h.notebook, &mut h.state, &img_path, &mut cmds);
+        assert!(cmds.is_empty());
+
+        // Clicking the rendered photo card emits OpenTarget and caches texture (1 load attempt).
+        let open_cmds = h.click_button("photo.png");
+        assert!(matches!(
+            open_cmds.as_slice(),
+            [UiCommand::OpenTarget(t)] if t.is_image()
+        ));
+        assert_eq!(h.state.photo_cache.len(), 1);
+        assert_eq!(h.state.photo_cache.load_attempts(), 1);
+
+        // Subsequent frames hit cache without re-reading disk.
+        h.run_frame(vec![]);
+        assert_eq!(h.state.photo_cache.load_attempts(), 1);
+
+        // Missing file caches Failed once, then Retry reloads once file is restored.
+        let missing_target = LinkTarget::attachment("attachments/missing.png".to_string(), true);
+        h.notebook.edit_selected(|draft| {
+            draft
+                .body_mut()
+                .insert_link(0..0, "missing.png", missing_target.clone());
+        });
+        h.run_frame(vec![]);
+        assert!(h.state.photo_cache.is_failed(&missing_target));
+        let attempts_before_retry = h.state.photo_cache.load_attempts();
+        h.run_frame(vec![]);
+        assert_eq!(
+            h.state.photo_cache.load_attempts(),
+            attempts_before_retry,
+            "failed photo must be negative-cached across frames"
+        );
+
+        let missing_disk = h.notebook.resolve_target_path(&missing_target).unwrap();
+        std::fs::write(
+            &missing_disk,
+            platform::encode_rgba_to_png(2, 2, &[100; 16]).unwrap(),
+        )
+        .unwrap();
+        h.click_button("Retry");
+        h.run_frame(vec![]);
+        assert!(!h.state.photo_cache.is_failed(&missing_target));
+
+        // Switching to another note evicts prior note's textures immediately.
+        h.notebook
+            .add_note(Some("Second Note"), RichDoc::empty(), &[]);
+        h.run_frame(vec![]);
+        assert!(h.state.photo_cache.is_empty());
+    }
+
+    #[test]
+    fn fit_photo_size_preserves_aspect_ratio_and_zoom_bounds() {
+        let s1 = attachments::fit_photo_size([400, 200], 600.0, 380.0, 1.0);
+        assert_eq!(s1, egui::vec2(400.0, 200.0));
+
+        let s2 = attachments::fit_photo_size([1600, 800], 600.0, 380.0, 1.0);
+        assert!((s2.x - 600.0).abs() < 0.01);
+        assert!((s2.y - 300.0).abs() < 0.01);
+
+        let s3 = attachments::fit_photo_size([200, 200], 600.0, 500.0, 1.5);
+        assert_eq!(s3, egui::vec2(300.0, 300.0));
+    }
+
+    #[test]
+    fn paste_image_on_key_v_release_when_winit_swallows_press() {
+        let mut h = TestEditorHarness::new("shot:");
+        let end = h.notebook.selected().unwrap().body().char_len();
+        h.select_range(end..end);
+        h.set_clipboard(ClipboardContent::Image {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        });
+
+        let chrome = ChromeRibbonState {
+            is_compact: false,
+            mobile_drawer_open: false,
+            palette_open: false,
+        };
+        let mut run_with_raw = |modifiers: egui::Modifiers, events: Vec<egui::Event>| {
+            let mut cmds = Vec::new();
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                focused: true,
+                modifiers,
+                events,
+                ..Default::default()
+            };
+            let _ = h.ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(
+                        ui,
+                        &mut h.notebook,
+                        &mut h.state,
+                        &mut h.zoom,
+                        ZoomLevel::DEFAULT,
+                        FontPreference::Fixed(crate::theme::DisplayFont::Geist),
+                        false,
+                        h.show_ribbon,
+                        false,
+                        chrome,
+                        &h.palette,
+                        &mut cmds,
+                    );
+                });
+            });
+            cmds
+        };
+
+        // Frame 1: Ctrl/Cmd held while egui-winit swallows Key::V press.
+        let cmds1 = run_with_raw(egui::Modifiers::COMMAND, vec![]);
+        assert!(cmds1.is_empty());
+
+        // Frame 2: Key::V release arrives (even if Cmd was released slightly earlier).
+        let cmds2 = run_with_raw(
+            egui::Modifiers::NONE,
+            vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(cmds2.is_empty());
+        let links = h.notebook.selected().unwrap().body().links();
+        assert_eq!(links.len(), 1);
+        assert!(links[0].target.is_image());
+    }
+
+    #[test]
+    fn paste_event_prefers_clipboard_image_over_fallback_text() {
+        let mut h = TestEditorHarness::new("img:");
+        let end = h.notebook.selected().unwrap().body().char_len();
+        h.select_range(end..end);
+        h.set_clipboard(ClipboardContent::Image {
+            width: 2,
+            height: 2,
+            rgba: vec![200; 16],
+        });
+
+        let (_, cmds) = h.run_frame(vec![egui::Event::Paste("fallback.png".to_string())]);
+        assert!(cmds.is_empty());
+        let note = h.notebook.selected().unwrap();
+        assert_eq!(note.body().links().len(), 1);
+        assert!(note.body().links()[0].target.is_image());
+        assert!(!note.body().as_str().contains("fallback.png"));
+    }
+
+    #[test]
+    fn drag_and_drop_photo_attachments_imports_displays_and_undoes_in_one_step() {
+        let mut h = TestEditorHarness::new("dropped:");
+        let end = h.notebook.selected().unwrap().body().char_len();
+        h.select_range(end..end);
+
+        let src_dir = tempdir().unwrap();
+        let p1 = src_dir.path().join("one.png");
+        let p2 = src_dir.path().join("two.png");
+        let png = platform::encode_rgba_to_png(4, 4, &[180; 64]).unwrap();
+        std::fs::write(&p1, &png).unwrap();
+        std::fs::write(&p2, &png).unwrap();
+
+        let chrome = ChromeRibbonState {
+            is_compact: false,
+            mobile_drawer_open: false,
+            palette_open: false,
+        };
+
+        // Hover frame renders drop overlay cleanly.
+        let hover_raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+            focused: true,
+            hovered_files: vec![egui::HoveredFile {
+                path: Some(p1.clone()),
+                mime: String::new(),
+            }],
+            ..Default::default()
+        };
+        let _ = h.ctx.run(hover_raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut cmds = Vec::new();
+                show(
+                    ui,
+                    &mut h.notebook,
+                    &mut h.state,
+                    &mut h.zoom,
+                    ZoomLevel::DEFAULT,
+                    FontPreference::Fixed(crate::theme::DisplayFont::Geist),
+                    false,
+                    h.show_ribbon,
+                    false,
+                    chrome,
+                    &h.palette,
+                    &mut cmds,
+                );
+            });
+        });
+
+        // Drop frame imports both photos, caches textures, and displays photo cards.
+        let drop_raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+            focused: true,
+            dropped_files: vec![
+                egui::DroppedFile {
+                    path: Some(p1),
+                    ..Default::default()
+                },
+                egui::DroppedFile {
+                    path: Some(p2),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut drop_cmds = Vec::new();
+        let _ = h.ctx.run(drop_raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(
+                    ui,
+                    &mut h.notebook,
+                    &mut h.state,
+                    &mut h.zoom,
+                    ZoomLevel::DEFAULT,
+                    FontPreference::Fixed(crate::theme::DisplayFont::Geist),
+                    false,
+                    h.show_ribbon,
+                    false,
+                    chrome,
+                    &h.palette,
+                    &mut drop_cmds,
+                );
+            });
+        });
+        assert!(drop_cmds.is_empty());
+        assert_eq!(h.notebook.selected().unwrap().body().links().len(), 2);
+        assert_eq!(h.state.photo_cache.len(), 2);
+
+        // Single undo removes both dropped photos.
+        h.notebook.edit_selected(|draft| draft.body_mut().undo());
+        assert_eq!(h.notebook.selected().unwrap().body().as_str(), "dropped:");
+        assert!(h.notebook.selected().unwrap().body().links().is_empty());
     }
 }

@@ -1,6 +1,4 @@
-use crate::document::{
-    FormatCommand, HeadingLevel, InlineMarks, LineKind, LinkRun, LinkTarget, MarkRun, RichDoc,
-};
+use crate::document::{HeadingLevel, InlineMarks, LineKind, LinkRun, LinkTarget, MarkRun, RichDoc};
 use crate::notebook::NoteId;
 use crate::theme::{clickable_cursor, DisplayFont, Palette, ThemeMode, ZoomLevel};
 use egui::{
@@ -95,14 +93,6 @@ pub(super) fn show_rich_editor(
                 || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
             {
                 undo_cursor = doc.redo();
-            } else if i.consume_key(egui::Modifiers::COMMAND, Key::B) {
-                if !doc.apply_format(FormatCommand::Bold, last_selection.clone()) {
-                    *pending_marks = pending_marks.toggled(InlineMarks::BOLD);
-                }
-            } else if i.consume_key(egui::Modifiers::COMMAND, Key::I) {
-                if !doc.apply_format(FormatCommand::Italic, last_selection.clone()) {
-                    *pending_marks = pending_marks.toggled(InlineMarks::ITALIC);
-                }
             } else if last_selection.start == last_selection.end
                 && i.key_pressed(Key::Enter)
                 && !i.modifiers.shift

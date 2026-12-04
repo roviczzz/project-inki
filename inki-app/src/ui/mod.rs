@@ -1,3 +1,4 @@
+mod attachments;
 mod editor;
 mod palette;
 mod platform;
