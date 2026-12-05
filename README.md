@@ -29,7 +29,6 @@ A native desktop notepad built with Rust and `egui` (`eframe`).
 ## Project structure
 
 ```text
-inki-app/
 ├── assets/
 │   ├── fonts/          # Embedded Geist and JetBrains Mono fonts
 │   └── icons/          # Application icon (favicon.png)
@@ -46,10 +45,7 @@ inki-app/
 
 ## Getting started
 
-Run all Cargo commands from `inki-app/`.
-
 ```bash
-cd inki-app
 cargo run
 ```
 
@@ -62,7 +58,6 @@ cargo build --release
 ## Development checks
 
 ```bash
-cd inki-app
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --no-default-features
