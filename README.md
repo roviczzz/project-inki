@@ -2,8 +2,7 @@
 
 A native desktop notepad built with Rust and `egui` (`eframe`).
 
-<img width="1919" height="1007" alt="image" src="https://github.com/user-attachments/assets/584e05b1-cfba-4172-bf17-8b341989ff28" />
-
+<img width="1919" height="997" alt="{D81D8D01-7F0C-4EEE-B058-1408F8D81B63}" src="https://github.com/user-attachments/assets/ed62aed5-c438-43f8-97eb-45cd9c2a10ec" />
 
 ## Features
 
