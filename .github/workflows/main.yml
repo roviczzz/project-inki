@@ -24,8 +24,6 @@ jobs:
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: inki-app
 
       - name: Install Linux system dependencies
         if: matrix.platform == 'ubuntu-latest'
@@ -37,17 +35,15 @@ jobs:
         id: meta
         shell: bash
         run: |
-          VERSION=$(grep -E '^version\s*=' inki-app/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION=$(grep -E '^version\s*=' Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Verify tests
-        working-directory: inki-app
         run: |
           cargo test --no-default-features --locked
           cargo test --locked
 
       - name: Build release binary
-        working-directory: inki-app
         run: cargo build --release --locked
 
       - name: Package Windows artifact
@@ -55,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Drawing
-          $exe = (Resolve-Path "inki-app/target/release/inki.exe").Path
+          $exe = (Resolve-Path "target/release/inki.exe").Path
           $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
           if ($null -eq $icon -or $icon.Width -le 0) {
             throw "Embedded Windows icon missing from $exe"
@@ -70,20 +66,20 @@ jobs:
           APP_DIR="Inki.app"
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" dist
 
-          cp inki-app/target/release/inki "$APP_DIR/Contents/MacOS/inki"
+          cp target/release/inki "$APP_DIR/Contents/MacOS/inki"
           chmod +x "$APP_DIR/Contents/MacOS/inki"
 
           mkdir -p Inki.iconset
-          sips -z 16 16     inki-app/assets/icons/favicon.png --out Inki.iconset/icon_16x16.png
-          sips -z 32 32     inki-app/assets/icons/favicon.png --out Inki.iconset/icon_16x16@2x.png
-          sips -z 32 32     inki-app/assets/icons/favicon.png --out Inki.iconset/icon_32x32.png
-          sips -z 64 64     inki-app/assets/icons/favicon.png --out Inki.iconset/icon_32x32@2x.png
-          sips -z 128 128   inki-app/assets/icons/favicon.png --out Inki.iconset/icon_128x128.png
-          sips -z 256 256   inki-app/assets/icons/favicon.png --out Inki.iconset/icon_128x128@2x.png
-          sips -z 256 256   inki-app/assets/icons/favicon.png --out Inki.iconset/icon_256x256.png
-          sips -z 512 512   inki-app/assets/icons/favicon.png --out Inki.iconset/icon_256x256@2x.png
-          sips -z 512 512   inki-app/assets/icons/favicon.png --out Inki.iconset/icon_512x512.png
-          sips -z 1024 1024 inki-app/assets/icons/favicon.png --out Inki.iconset/icon_512x512@2x.png
+          sips -z 16 16     assets/icons/favicon.png --out Inki.iconset/icon_16x16.png
+          sips -z 32 32     assets/icons/favicon.png --out Inki.iconset/icon_16x16@2x.png
+          sips -z 32 32     assets/icons/favicon.png --out Inki.iconset/icon_32x32.png
+          sips -z 64 64     assets/icons/favicon.png --out Inki.iconset/icon_32x32@2x.png
+          sips -z 128 128   assets/icons/favicon.png --out Inki.iconset/icon_128x128.png
+          sips -z 256 256   assets/icons/favicon.png --out Inki.iconset/icon_128x128@2x.png
+          sips -z 256 256   assets/icons/favicon.png --out Inki.iconset/icon_256x256.png
+          sips -z 512 512   assets/icons/favicon.png --out Inki.iconset/icon_256x256@2x.png
+          sips -z 512 512   assets/icons/favicon.png --out Inki.iconset/icon_512x512.png
+          sips -z 1024 1024 assets/icons/favicon.png --out Inki.iconset/icon_512x512@2x.png
           iconutil -c icns Inki.iconset -o "$APP_DIR/Contents/Resources/Inki.icns"
 
           cat > "$APP_DIR/Contents/Info.plist" <<EOF
@@ -120,9 +116,9 @@ jobs:
           PKG_DIR="inki-v${VERSION}-linux-x86_64"
           mkdir -p "$PKG_DIR" dist
 
-          cp inki-app/target/release/inki "$PKG_DIR/inki"
+          cp target/release/inki "$PKG_DIR/inki"
           chmod +x "$PKG_DIR/inki"
-          cp inki-app/assets/icons/favicon.png "$PKG_DIR/inki.png"
+          cp assets/icons/favicon.png "$PKG_DIR/inki.png"
 
           cat > "$PKG_DIR/inki.desktop" <<'EOF'
           [Desktop Entry]
