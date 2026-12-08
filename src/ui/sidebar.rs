@@ -562,137 +562,145 @@ pub(super) fn show(
                 let mut option_btn_rect: Option<Rect> = None;
                 let offset_y = state.note_slide.offset(&id);
 
-                let render_card = |target_ui: &mut egui::Ui,
-                                   state: &mut SidebarState,
-                                   option_btn_rect: &mut Option<Rect>,
-                                   cancel_rename: &mut bool,
-                                   commit_rename: &mut Option<(NoteId, String)>| {
-                    egui::Frame::NONE
-                        .fill(card_fill)
-                        .stroke(card_stroke)
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::symmetric(10, 8))
-                        .show(target_ui, |ui| {
-                            ui.set_width(ui.available_width());
+                let render_card =
+                    |target_ui: &mut egui::Ui,
+                     state: &mut SidebarState,
+                     option_btn_rect: &mut Option<Rect>,
+                     cancel_rename: &mut bool,
+                     commit_rename: &mut Option<(NoteId, String)>| {
+                        egui::Frame::NONE
+                            .fill(card_fill)
+                            .stroke(card_stroke)
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(target_ui, |ui| {
+                                ui.set_width(ui.available_width());
 
-                            if state.renaming_id.as_ref() == Some(&id) {
-                                let edit = ui.add(
-                                    egui::TextEdit::singleline(&mut state.rename_buf)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                if state.focus_rename {
-                                    edit.request_focus();
-                                    state.focus_rename = false;
-                                }
-                                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                    *cancel_rename = true;
-                                } else if (edit.lost_focus()
-                                    || ui.input(|i| i.key_pressed(Key::Enter)))
-                                    && !*cancel_rename
-                                {
-                                    *commit_rename = Some((id.clone(), state.rename_buf.clone()));
-                                }
-                            } else {
-                                ui.horizontal(|ui| {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let (btn_rect, _) = ui.allocate_exact_size(
-                                                Vec2::splat(28.0),
-                                                Sense::hover(),
-                                            );
-                                            *option_btn_rect = Some(btn_rect);
-                                            ui.with_layout(
-                                                egui::Layout::left_to_right(egui::Align::Center),
-                                                |ui| {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(note.title())
-                                                                .family(semibold_family()),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                },
-                                            );
-                                        },
+                                if state.renaming_id.as_ref() == Some(&id) {
+                                    let edit = ui.add(
+                                        egui::TextEdit::singleline(&mut state.rename_buf)
+                                            .desired_width(f32::INFINITY),
                                     );
-                                });
-                                let preview = note.preview(64);
-                                if !preview.is_empty() {
-                                    ui.label(
-                                        RichText::new(preview)
-                                            .small()
-                                            .family(FontFamily::Proportional)
-                                            .color(palette.muted_foreground),
-                                    );
-                                }
-                                if !note.labels().is_empty() {
+                                    if state.focus_rename {
+                                        edit.request_focus();
+                                        state.focus_rename = false;
+                                    }
+                                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                        *cancel_rename = true;
+                                    } else if (edit.lost_focus()
+                                        || ui.input(|i| i.key_pressed(Key::Enter)))
+                                        && !*cancel_rename
+                                    {
+                                        *commit_rename =
+                                            Some((id.clone(), state.rename_buf.clone()));
+                                    }
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let (btn_rect, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(28.0),
+                                                    Sense::hover(),
+                                                );
+                                                *option_btn_rect = Some(btn_rect);
+                                                ui.with_layout(
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(note.title())
+                                                                    .family(semibold_family()),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    });
+                                    let preview = note.preview(64);
+                                    if !preview.is_empty() {
+                                        ui.label(
+                                            RichText::new(preview)
+                                                .small()
+                                                .family(FontFamily::Proportional)
+                                                .color(palette.muted_foreground),
+                                        );
+                                    }
+                                    if !note.labels().is_empty() {
+                                        ui.add_space(3.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            for l in note.labels() {
+                                                let m = l.meta();
+                                                let c =
+                                                    Color32::from_rgb(m.rgb[0], m.rgb[1], m.rgb[2]);
+                                                let (dot_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(8.0, 8.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(
+                                                    dot_rect.center(),
+                                                    3.5,
+                                                    c,
+                                                );
+                                                ui.label(
+                                                    RichText::new(m.name)
+                                                        .small()
+                                                        .color(palette.muted_foreground),
+                                                );
+                                            }
+                                        });
+                                    }
+
                                     ui.add_space(3.0);
+                                    let folder_meta =
+                                        note.folder_id().and_then(|fid| notebook.folder(fid));
+                                    let edited_str =
+                                        format_edited_date(note.updated_at_ms(), now_local);
                                     ui.horizontal_wrapped(|ui| {
-                                        for l in note.labels() {
-                                            let m = l.meta();
-                                            let c =
-                                                Color32::from_rgb(m.rgb[0], m.rgb[1], m.rgb[2]);
-                                            let (dot_rect, _) = ui.allocate_exact_size(
-                                                egui::vec2(8.0, 8.0),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter().circle_filled(dot_rect.center(), 3.5, c);
-                                            ui.label(
-                                                RichText::new(m.name)
-                                                    .small()
-                                                    .color(palette.muted_foreground),
-                                            );
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if let Some(folder) = folder_meta {
+                                            let swatch = palette.folder_swatch(folder.color());
+                                            egui::Frame::NONE
+                                                .fill(swatch.fill)
+                                                .stroke(Stroke::new(1.0_f32, swatch.border))
+                                                .corner_radius(CornerRadius::same(4))
+                                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                                        let (f_rect, _) = ui.allocate_exact_size(
+                                                            Vec2::splat(10.0),
+                                                            Sense::hover(),
+                                                        );
+                                                        paint_icon(
+                                                            ui.painter(),
+                                                            f_rect,
+                                                            swatch.accent,
+                                                            Icon::Folder,
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(folder.name())
+                                                                .small()
+                                                                .color(palette.foreground),
+                                                        );
+                                                    });
+                                                });
                                         }
+                                        ui.label(
+                                            RichText::new(edited_str)
+                                                .small()
+                                                .color(palette.muted_foreground),
+                                        );
                                     });
                                 }
-
-                                ui.add_space(3.0);
-                                let folder_meta =
-                                    note.folder_id().and_then(|fid| notebook.folder(fid));
-                                let edited_str =
-                                    format_edited_date(note.updated_at_ms(), now_local);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if let Some(folder) = folder_meta {
-                                        let swatch = palette.folder_swatch(folder.color());
-                                        egui::Frame::NONE
-                                            .fill(swatch.fill)
-                                            .stroke(Stroke::new(1.0_f32, swatch.border))
-                                            .corner_radius(CornerRadius::same(4))
-                                            .inner_margin(egui::Margin::symmetric(5, 1))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 3.0;
-                                                    let (f_rect, _) = ui.allocate_exact_size(
-                                                        Vec2::splat(10.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    paint_icon(
-                                                        ui.painter(),
-                                                        f_rect,
-                                                        swatch.accent,
-                                                        Icon::Folder,
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(folder.name())
-                                                            .small()
-                                                            .color(palette.foreground),
-                                                    );
-                                                });
-                                            });
-                                    }
-                                    ui.label(
-                                        RichText::new(edited_str)
-                                            .small()
-                                            .color(palette.muted_foreground),
-                                    );
-                                });
-                            }
-                        })
-                        .response
-                        .rect
-                };
+                            })
+                            .response
+                            .rect
+                    };
 
                 let (base_rect, visual_rect) = if offset_y.abs() > 0.1 {
                     let h = state
@@ -1514,10 +1522,8 @@ fn paint_note_drag_ghost(
                     ui.set_width((width - 20.0).max(80.0));
                     ui.multiply_opacity(0.92);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(note.title()).family(semibold_family()),
-                        )
-                        .truncate(),
+                        egui::Label::new(RichText::new(note.title()).family(semibold_family()))
+                            .truncate(),
                     );
                     let preview = note.preview(64);
                     if !preview.is_empty() {
