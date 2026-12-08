@@ -285,15 +285,15 @@ pub struct SurfaceStyle {
 }
 
 impl SurfaceStyle {
-    /// Sidebar note cards: neutral card -> muted hover -> coral `brand_accent_tint` selected.
+    /// Sidebar note cards: neutral card -> muted hover -> `accent` selected (background only).
     pub fn note_card(palette: &Palette) -> Self {
         Self {
             rest_fill: palette.card,
             hover_fill: palette.muted,
-            active_fill: palette.brand_accent_tint(),
+            active_fill: palette.accent,
             rest_stroke: Stroke::new(1.0_f32, palette.border),
             hover_stroke: Stroke::new(1.0_f32, palette.ring),
-            active_stroke: Stroke::new(1.5_f32, palette.brand_accent),
+            active_stroke: Stroke::new(1.0_f32, palette.border),
             rest_fg: palette.foreground,
             active_fg: palette.foreground,
             pulse_fill: palette.brand_accent.gamma_multiply(0.24),

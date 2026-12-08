@@ -937,6 +937,28 @@ impl RichDoc {
         true
     }
 
+    pub fn try_backspace_list_at(&mut self, char_index: usize) -> bool {
+        let pos = char_index.min(self.char_count);
+        let line_idx = self.line_index_at_char(pos);
+        if pos != self.line_char_start(line_idx) {
+            return false;
+        }
+        let kind = self.lines.get(line_idx).copied().unwrap_or(LineKind::Body);
+        if !matches!(
+            kind,
+            LineKind::BulletList
+                | LineKind::NumberedList
+                | LineKind::TaskList { .. }
+                | LineKind::Blockquote
+        ) {
+            return false;
+        }
+        self.push_undo(pos);
+        self.lines[line_idx] = LineKind::Body;
+        self.revision += 1;
+        true
+    }
+
     pub fn undo(&mut self) -> Option<usize> {
         let prev = self.undo.undo.pop()?;
         let current = DocSnapshot {
@@ -992,7 +1014,19 @@ impl RichDoc {
         }
         let mut written = 0usize;
         let mut prev_space = true;
-        for ch in self.text.chars() {
+        let mut link_idx = 0usize;
+        for (char_idx, ch) in self.text.chars().enumerate() {
+            while link_idx < self.links.len() && self.links[link_idx].range.end <= char_idx {
+                link_idx += 1;
+            }
+            if let Some(run) = self.links.get(link_idx) {
+                if run.range.start <= char_idx
+                    && char_idx < run.range.end
+                    && run.target.kind() == LinkKind::Attachment
+                {
+                    continue;
+                }
+            }
             if ch.is_whitespace() {
                 if !prev_space {
                     out.push(' ');
@@ -1351,4 +1385,101 @@ impl RichDoc {
 
 pub(crate) fn normalize_newlines(raw: &str) -> String {
     raw.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attachment_run(range: Range<usize>, path: &str, is_image: bool) -> LinkRun {
+        LinkRun {
+            range,
+            target: LinkTarget::attachment(path.to_string(), is_image),
+        }
+    }
+
+    #[test]
+    fn preview_omits_attachment_only_note() {
+        let doc = RichDoc::from_parts_with_links(
+            "photo.png\nreport.pdf".to_string(),
+            vec![LineKind::Body, LineKind::Body],
+            vec![],
+            vec![
+                attachment_run(0..9, "attachments/photo.png", true),
+                attachment_run(10..20, "attachments/report.pdf", false),
+            ],
+        );
+        let mut out = String::new();
+        doc.preview_into(64, &mut out);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn preview_omits_attachment_before_prose() {
+        let doc = RichDoc::from_parts_with_links(
+            "photo.png\nMeeting notes".to_string(),
+            vec![LineKind::Body, LineKind::Body],
+            vec![],
+            vec![attachment_run(0..9, "attachments/photo.png", true)],
+        );
+        let mut out = String::new();
+        doc.preview_into(64, &mut out);
+        assert_eq!(out, "Meeting notes");
+    }
+
+    #[test]
+    fn preview_collapses_space_around_inline_attachment() {
+        let doc = RichDoc::from_parts_with_links(
+            "Hello photo.png world".to_string(),
+            vec![LineKind::Body],
+            vec![],
+            vec![attachment_run(6..15, "attachments/photo.png", true)],
+        );
+        let mut out = String::new();
+        doc.preview_into(64, &mut out);
+        assert_eq!(out, "Hello world");
+    }
+
+    #[test]
+    fn preview_keeps_regular_url_links() {
+        let url_target = LinkTarget::parse_user_input("https://example.com", false).unwrap();
+        let doc = RichDoc::from_parts_with_links(
+            "See Example site".to_string(),
+            vec![LineKind::Body],
+            vec![],
+            vec![LinkRun {
+                range: 4..11,
+                target: url_target,
+            }],
+        );
+        let mut out = String::new();
+        doc.preview_into(64, &mut out);
+        assert_eq!(out, "See Example site");
+    }
+
+    #[test]
+    fn backspace_at_first_line_empty_bullet_clears_bullet_and_is_undoable() {
+        let mut doc = RichDoc::from_parts(String::new(), vec![LineKind::BulletList], vec![]);
+        assert!(doc.try_backspace_list_at(0));
+        assert_eq!(doc.lines(), &[LineKind::Body]);
+        assert_eq!(doc.undo(), Some(0));
+        assert_eq!(doc.lines(), &[LineKind::BulletList]);
+    }
+
+    #[test]
+    fn backspace_at_first_line_non_empty_bullet_clears_bullet_and_keeps_text() {
+        let mut doc =
+            RichDoc::from_parts("hello".to_string(), vec![LineKind::BulletList], vec![]);
+        assert!(doc.try_backspace_list_at(0));
+        assert_eq!(doc.lines(), &[LineKind::Body]);
+        assert_eq!(doc.as_str(), "hello");
+    }
+
+    #[test]
+    fn backspace_mid_line_leaves_bullet_intact() {
+        let mut doc =
+            RichDoc::from_parts("hello".to_string(), vec![LineKind::BulletList], vec![]);
+        assert!(!doc.try_backspace_list_at(2));
+        assert_eq!(doc.lines(), &[LineKind::BulletList]);
+    }
 }

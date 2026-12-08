@@ -220,6 +220,15 @@ pub(super) fn show_rich_editor(
             {
                 i.consume_key(egui::Modifiers::NONE, Key::Enter);
                 exit_list = true;
+            } else if last_selection.start == last_selection.end
+                && i.key_pressed(Key::Backspace)
+                && !i.modifiers.command
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && doc.try_backspace_list_at(last_selection.start)
+            {
+                i.consume_key(i.modifiers, Key::Backspace);
+                exit_list = true;
             }
         });
     }
@@ -307,14 +316,18 @@ pub(super) fn show_rich_editor(
     // selection so TextEdit neither collapses the selection nor paints a 1-frame caret jump.
     let saved_pointer = preserve_selection_on_secondary
         .then(|| ui.ctx().input_mut(|i| std::mem::take(&mut i.pointer)));
-    let mut output = TextEdit::multiline(&mut bridge)
+    let show_hint =
+        bridge.doc.lines().first().copied().unwrap_or(LineKind::Body) == LineKind::Body;
+    let mut text_edit = TextEdit::multiline(&mut bridge)
         .id(edit_id)
         .frame(false)
         .desired_width(f32::INFINITY)
         .desired_rows(16)
-        .hint_text("Start writing...")
-        .layouter(&mut layouter)
-        .show(&mut editor_ui);
+        .layouter(&mut layouter);
+    if show_hint {
+        text_edit = text_edit.hint_text("Start writing...");
+    }
+    let mut output = text_edit.show(&mut editor_ui);
     if let Some(pointer) = saved_pointer {
         ui.ctx().input_mut(|i| i.pointer = pointer);
     }
@@ -508,6 +521,58 @@ fn line_height_for(size: f32, is_heading: bool, display_font: DisplayFont) -> Op
     Some(size * mult)
 }
 
+fn line_style_for(kind: LineKind, scale: f32, palette: &Palette) -> (f32, Color32, bool, bool, bool, f32) {
+    match kind {
+        LineKind::Heading(HeadingLevel::H1) => (
+            H1_BASE_SIZE * scale,
+            palette.foreground,
+            true,
+            true,
+            false,
+            0.0,
+        ),
+        LineKind::Heading(HeadingLevel::H2) => {
+            (21.0 * scale, palette.foreground, true, true, false, 0.0)
+        }
+        LineKind::Heading(HeadingLevel::H3) => {
+            (17.0 * scale, palette.foreground, true, true, false, 0.0)
+        }
+        LineKind::Blockquote => (
+            15.0 * scale,
+            palette.muted_foreground,
+            false,
+            false,
+            false,
+            14.0 * scale,
+        ),
+        LineKind::CodeBlock => (
+            14.0 * scale,
+            palette.foreground,
+            false,
+            false,
+            true,
+            8.0 * scale,
+        ),
+        LineKind::BulletList | LineKind::NumberedList | LineKind::TaskList { .. } => (
+            15.0 * scale,
+            palette.foreground,
+            false,
+            false,
+            false,
+            22.0 * scale,
+        ),
+        LineKind::Divider => (
+            12.0 * scale,
+            palette.muted_foreground,
+            false,
+            false,
+            false,
+            0.0,
+        ),
+        LineKind::Body => (15.0 * scale, palette.foreground, false, false, false, 0.0),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_layout_job_from_parts(
     text: &str,
@@ -522,16 +587,19 @@ fn build_layout_job_from_parts(
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     if text.is_empty() {
+        let kind = lines.first().copied().unwrap_or(LineKind::Body);
+        let (base_size, color, extra_bold, is_heading, is_code_block, leading_indent) =
+            line_style_for(kind, scale, palette);
         job.sections.push(LayoutSection {
-            leading_space: 0.0,
+            leading_space: leading_indent,
             byte_range: 0..0,
             format: make_text_format(
-                15.0 * scale,
-                palette.foreground,
+                base_size,
+                color,
                 InlineMarks::NONE,
-                false,
-                false,
-                false,
+                extra_bold,
+                is_heading,
+                is_code_block,
                 false,
                 display_font,
                 palette,
@@ -550,55 +618,8 @@ fn build_layout_job_from_parts(
 
     for (line_idx, line_str) in text.split('\n').enumerate() {
         let kind = lines.get(line_idx).copied().unwrap_or(LineKind::Body);
-        let (base_size, color, extra_bold, is_heading, is_code_block, leading_indent) = match kind {
-            LineKind::Heading(HeadingLevel::H1) => (
-                H1_BASE_SIZE * scale,
-                palette.foreground,
-                true,
-                true,
-                false,
-                0.0,
-            ),
-            LineKind::Heading(HeadingLevel::H2) => {
-                (21.0 * scale, palette.foreground, true, true, false, 0.0)
-            }
-            LineKind::Heading(HeadingLevel::H3) => {
-                (17.0 * scale, palette.foreground, true, true, false, 0.0)
-            }
-            LineKind::Blockquote => (
-                15.0 * scale,
-                palette.muted_foreground,
-                false,
-                false,
-                false,
-                14.0 * scale,
-            ),
-            LineKind::CodeBlock => (
-                14.0 * scale,
-                palette.foreground,
-                false,
-                false,
-                true,
-                8.0 * scale,
-            ),
-            LineKind::BulletList | LineKind::NumberedList | LineKind::TaskList { .. } => (
-                15.0 * scale,
-                palette.foreground,
-                false,
-                false,
-                false,
-                22.0 * scale,
-            ),
-            LineKind::Divider => (
-                12.0 * scale,
-                palette.muted_foreground,
-                false,
-                false,
-                false,
-                0.0,
-            ),
-            LineKind::Body => (15.0 * scale, palette.foreground, false, false, false, 0.0),
-        };
+        let (base_size, color, extra_bold, is_heading, is_code_block, leading_indent) =
+            line_style_for(kind, scale, palette);
 
         let line_byte_len = line_str.len();
         let line_char_len = if line_str.is_ascii() {
@@ -616,24 +637,28 @@ fn build_layout_job_from_parts(
         }
 
         if line_char_len == 0 {
-            if line_idx + 1 < total_lines {
-                job.sections.push(LayoutSection {
-                    leading_space: leading_indent,
-                    byte_range: byte_start..(byte_start + 1),
-                    format: make_text_format(
-                        base_size,
-                        color,
-                        InlineMarks::NONE,
-                        extra_bold,
-                        is_heading,
-                        is_code_block,
-                        false,
-                        display_font,
-                        palette,
-                    ),
-                });
+            let section_range = if line_idx + 1 < total_lines {
+                let r = byte_start..(byte_start + 1);
                 byte_start += 1;
-            }
+                r
+            } else {
+                byte_start..byte_start
+            };
+            job.sections.push(LayoutSection {
+                leading_space: leading_indent,
+                byte_range: section_range,
+                format: make_text_format(
+                    base_size,
+                    color,
+                    InlineMarks::NONE,
+                    extra_bold,
+                    is_heading,
+                    is_code_block,
+                    false,
+                    display_font,
+                    palette,
+                ),
+            });
             char_start += 1;
             continue;
         }
@@ -902,6 +927,12 @@ fn collect_line_metrics(
                 max_y = rect.max.y;
                 first_row_min_y = Some(rect.min.y);
                 first_row_height = rect.height();
+            } else if lines.len() == 1 {
+                let fallback_h = 15.0 * scale * 1.48;
+                min_y = origin.y;
+                max_y = origin.y + fallback_h;
+                first_row_min_y = Some(origin.y);
+                first_row_height = fallback_h;
             }
         }
 
@@ -1367,5 +1398,87 @@ mod tests {
             );
             assert_eq!(bold_section.format.color, heading_text_color(&palette));
         }
+    }
+
+    #[test]
+    fn empty_bullet_note_sets_leading_space_and_line_metric() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_egui(&ctx, crate::theme::Appearance::default());
+        let palette = Palette::for_mode(ThemeMode::Light);
+        let doc = RichDoc::from_parts(String::new(), vec![LineKind::BulletList], vec![]);
+        let scale = 1.0_f32;
+
+        let mut caret_x = 0.0_f32;
+        let mut metrics = Vec::new();
+        let mut leading_space = 0.0_f32;
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let job = build_layout_job_from_parts(
+                doc.as_str(),
+                doc.lines(),
+                doc.marks(),
+                doc.links(),
+                700.0,
+                scale,
+                DisplayFont::Geist,
+                &palette,
+            );
+            leading_space = job.sections[0].leading_space;
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            caret_x = galley
+                .pos_from_cursor(&galley.from_ccursor(CCursor::new(0)))
+                .min
+                .x;
+            metrics = collect_line_metrics(&doc, &galley, Pos2::ZERO, scale);
+        });
+
+        assert_eq!(leading_space, 22.0 * scale);
+        assert_eq!(metrics.len(), 1);
+        assert_eq!(metrics[0].kind, LineKind::BulletList);
+        assert!(
+            caret_x >= 22.0 * scale - 0.5,
+            "empty bullet caret_x {caret_x} should be >= leading_space"
+        );
+    }
+
+    #[test]
+    fn trailing_empty_bullet_line_places_caret_after_bullet() {
+        let ctx = egui::Context::default();
+        crate::theme::configure_egui(&ctx, crate::theme::Appearance::default());
+        let palette = Palette::for_mode(ThemeMode::Light);
+        let doc = RichDoc::from_parts(
+            "item\n".to_string(),
+            vec![LineKind::BulletList, LineKind::BulletList],
+            vec![],
+        );
+        let scale = 1.0_f32;
+
+        let mut caret_x = 0.0_f32;
+        let mut last_section_indent = 0.0_f32;
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let job = build_layout_job_from_parts(
+                doc.as_str(),
+                doc.lines(),
+                doc.marks(),
+                doc.links(),
+                700.0,
+                scale,
+                DisplayFont::Geist,
+                &palette,
+            );
+            last_section_indent = job.sections.last().map(|s| s.leading_space).unwrap_or(0.0);
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            caret_x = galley
+                .pos_from_cursor(&galley.from_ccursor(CCursor::new(doc.char_len())))
+                .min
+                .x;
+        });
+
+        assert_eq!(last_section_indent, 22.0 * scale);
+        assert!(
+            caret_x >= 22.0 * scale - 0.5,
+            "trailing empty bullet caret_x {caret_x} should be >= leading_space"
+        );
     }
 }
