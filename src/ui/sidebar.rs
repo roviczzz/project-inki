@@ -11,7 +11,10 @@ use crate::theme::{
 use egui::{
     Align2, Color32, CornerRadius, FontFamily, Key, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
+use std::collections::HashMap;
 use time::{OffsetDateTime, UtcOffset};
+
+const NOTE_CARD_GAP: f32 = 4.0;
 
 #[derive(Clone, PartialEq, Eq)]
 enum FolderInlineEdit {
@@ -45,6 +48,8 @@ enum SidebarDrag {
     Note {
         id: NoteId,
         start_pos: Pos2,
+        grab_offset: Vec2,
+        card_size: Vec2,
         active: bool,
         target: Option<NoteDropTarget>,
     },
@@ -66,6 +71,154 @@ struct FolderAuthModal {
     error: Option<String>,
 }
 
+struct NoteSlideAnim {
+    offsets: HashMap<NoteId, f32>,
+    card_heights: HashMap<NoteId, f32>,
+    gap_px: f32,
+}
+
+impl Default for NoteSlideAnim {
+    fn default() -> Self {
+        Self {
+            offsets: HashMap::new(),
+            card_heights: HashMap::new(),
+            gap_px: NOTE_CARD_GAP,
+        }
+    }
+}
+
+impl NoteSlideAnim {
+    const DRAG_CARD_GAP: f32 = 10.0;
+    const DAMPING_RATE: f32 = 18.0;
+    const SETTLE_EPSILON: f32 = 0.25;
+    const GAP_SETTLE_EPSILON: f32 = 0.1;
+
+    fn compute_target_shift(
+        visible_ids: &[NoteId],
+        drag: Option<&SidebarDrag>,
+        card_gap: f32,
+    ) -> HashMap<NoteId, f32> {
+        let mut targets = HashMap::new();
+        let Some(SidebarDrag::Note {
+            id: drag_id,
+            card_size,
+            active: true,
+            target: Some(NoteDropTarget::Reorder { anchor, place }),
+            ..
+        }) = drag
+        else {
+            return targets;
+        };
+
+        let Some(drag_idx) = visible_ids.iter().position(|id| id == drag_id) else {
+            return targets;
+        };
+        let Some(anchor_idx) = visible_ids.iter().position(|id| id == anchor) else {
+            return targets;
+        };
+
+        let drop_slot = match place {
+            DropPlace::Before => anchor_idx,
+            DropPlace::After => anchor_idx + 1,
+        };
+        let stride = card_size.y + card_gap;
+
+        if drop_slot > drag_idx + 1 {
+            for id in &visible_ids[(drag_idx + 1)..drop_slot] {
+                targets.insert(id.clone(), -stride);
+            }
+        } else if drop_slot < drag_idx {
+            for id in &visible_ids[drop_slot..drag_idx] {
+                targets.insert(id.clone(), stride);
+            }
+        }
+
+        targets
+    }
+
+    fn step(
+        &mut self,
+        ctx: &egui::Context,
+        visible_ids: &[NoteId],
+        targets: &HashMap<NoteId, f32>,
+        is_dragging_note: bool,
+    ) {
+        self.offsets.retain(|id, _| visible_ids.contains(id));
+        let target_gap = if is_dragging_note {
+            Self::DRAG_CARD_GAP
+        } else {
+            NOTE_CARD_GAP
+        };
+
+        if ctx.style().animation_time == 0.0 {
+            self.offsets.clear();
+            for (id, &target) in targets {
+                if target.abs() > Self::SETTLE_EPSILON {
+                    self.offsets.insert(id.clone(), target);
+                }
+            }
+            self.gap_px = target_gap;
+            return;
+        }
+
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
+        let alpha = 1.0 - (-Self::DAMPING_RATE * dt).exp();
+        let mut needs_repaint = false;
+
+        if (target_gap - self.gap_px).abs() <= Self::GAP_SETTLE_EPSILON {
+            self.gap_px = target_gap;
+        } else {
+            let next_gap = self.gap_px + (target_gap - self.gap_px) * alpha;
+            if (target_gap - next_gap).abs() <= Self::GAP_SETTLE_EPSILON {
+                self.gap_px = target_gap;
+            } else {
+                self.gap_px = next_gap;
+                needs_repaint = true;
+            }
+        }
+
+        for id in visible_ids {
+            let target = targets.get(id).copied().unwrap_or(0.0);
+            let cur = self.offsets.get(id).copied().unwrap_or(0.0);
+            if (target - cur).abs() <= Self::SETTLE_EPSILON {
+                if target == 0.0 {
+                    self.offsets.remove(id);
+                } else {
+                    self.offsets.insert(id.clone(), target);
+                }
+                continue;
+            }
+            let next = cur + (target - cur) * alpha;
+            if (target - next).abs() <= Self::SETTLE_EPSILON {
+                if target == 0.0 {
+                    self.offsets.remove(id);
+                } else {
+                    self.offsets.insert(id.clone(), target);
+                }
+            } else {
+                self.offsets.insert(id.clone(), next);
+                needs_repaint = true;
+            }
+        }
+
+        if needs_repaint {
+            ctx.request_repaint();
+        }
+    }
+
+    fn gap_px(&self) -> f32 {
+        self.gap_px
+    }
+
+    fn offset(&self, id: &NoteId) -> f32 {
+        self.offsets.get(id).copied().unwrap_or(0.0)
+    }
+
+    fn reset(&mut self) {
+        self.offsets.clear();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SidebarState {
     renaming_id: Option<NoteId>,
@@ -75,6 +228,7 @@ pub(super) struct SidebarState {
     last_confirm_delete: Option<NoteId>,
     folder_edit: Option<FolderInlineEdit>,
     drag: Option<SidebarDrag>,
+    note_slide: NoteSlideAnim,
     folder_auth: Option<FolderAuthModal>,
     active_folder: Option<FolderId>,
 }
@@ -352,160 +506,242 @@ pub(super) fn show(
                 return;
             }
 
+            let visible_ids: Vec<NoteId> = visible_notes.iter().map(|n| n.id().clone()).collect();
+            let is_dragging_note = state.is_dragging_note();
+            let slide_targets = NoteSlideAnim::compute_target_shift(
+                &visible_ids,
+                state.drag.as_ref(),
+                state.note_slide.gap_px(),
+            );
+            state
+                .note_slide
+                .step(ui.ctx(), &visible_ids, &slide_targets, is_dragging_note);
+            let card_gap = state.note_slide.gap_px();
+
             let note_card_style = SurfaceStyle::note_card(palette);
             for note in &visible_notes {
                 let id = note.id().clone();
                 let is_selected = selected_id.as_ref() == Some(&id);
-                let is_dragging_this = matches!(
-                    &state.drag,
-                    Some(SidebarDrag::Note { id: did, active: true, .. }) if did == &id
-                );
+                let drag_card_size = match &state.drag {
+                    Some(SidebarDrag::Note {
+                        id: did,
+                        card_size,
+                        active: true,
+                        ..
+                    }) if did == &id => Some(*card_size),
+                    _ => None,
+                };
+
+                if let Some(card_size) = drag_card_size {
+                    let (base_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), card_size.y),
+                        Sense::hover(),
+                    );
+                    #[cfg(test)]
+                    if card_rects.is_empty() {
+                        ui.ctx().memory_mut(|m| {
+                            m.data
+                                .insert_temp(egui::Id::new("debug-first-card-rect"), base_rect);
+                        });
+                    }
+                    card_rects.push((id, base_rect));
+                    ui.add_space(card_gap);
+                    continue;
+                }
 
                 let card_id = ui.id().with(("note-card", id.as_str()));
                 let prev_hovered = ui.ctx().read_response(card_id).is_some_and(|r| r.hovered());
-                let surface =
-                    SurfaceTransition::begin(ui.ctx(), card_id, is_selected, prev_hovered)
-                        .resolve(&note_card_style);
+                let (card_fill, card_stroke) = if is_selected {
+                    (note_card_style.active_fill, note_card_style.active_stroke)
+                } else if prev_hovered {
+                    (note_card_style.hover_fill, note_card_style.hover_stroke)
+                } else {
+                    (note_card_style.rest_fill, note_card_style.rest_stroke)
+                };
 
                 let mut option_btn_rect: Option<Rect> = None;
+                let offset_y = state.note_slide.offset(&id);
 
-                let frame_resp = egui::Frame::NONE
-                    .fill(if is_dragging_this {
-                        palette.muted
-                    } else {
-                        surface.fill
-                    })
-                    .stroke(surface.stroke)
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                let render_card = |target_ui: &mut egui::Ui,
+                                   state: &mut SidebarState,
+                                   option_btn_rect: &mut Option<Rect>,
+                                   cancel_rename: &mut bool,
+                                   commit_rename: &mut Option<(NoteId, String)>| {
+                    egui::Frame::NONE
+                        .fill(card_fill)
+                        .stroke(card_stroke)
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(target_ui, |ui| {
+                            ui.set_width(ui.available_width());
 
-                        if state.renaming_id.as_ref() == Some(&id) {
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut state.rename_buf)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if state.focus_rename {
-                                edit.request_focus();
-                                state.focus_rename = false;
-                            }
-                            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                cancel_rename = true;
-                            } else if (edit.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)))
-                                && !cancel_rename
-                            {
-                                commit_rename = Some((id.clone(), state.rename_buf.clone()));
-                            }
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let (btn_rect, _) = ui
-                                            .allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                                        option_btn_rect = Some(btn_rect);
-                                        ui.with_layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(note.title())
-                                                            .family(semibold_family()),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            },
-                                        );
-                                    },
+                            if state.renaming_id.as_ref() == Some(&id) {
+                                let edit = ui.add(
+                                    egui::TextEdit::singleline(&mut state.rename_buf)
+                                        .desired_width(f32::INFINITY),
                                 );
-                            });
-                            let preview = note.preview(64);
-                            if !preview.is_empty() {
-                                ui.label(
-                                    RichText::new(preview)
-                                        .small()
-                                        .family(FontFamily::Proportional)
-                                        .color(palette.muted_foreground),
-                                );
-                            }
-                            if !note.labels().is_empty() {
+                                if state.focus_rename {
+                                    edit.request_focus();
+                                    state.focus_rename = false;
+                                }
+                                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                    *cancel_rename = true;
+                                } else if (edit.lost_focus()
+                                    || ui.input(|i| i.key_pressed(Key::Enter)))
+                                    && !*cancel_rename
+                                {
+                                    *commit_rename = Some((id.clone(), state.rename_buf.clone()));
+                                }
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let (btn_rect, _) = ui.allocate_exact_size(
+                                                Vec2::splat(28.0),
+                                                Sense::hover(),
+                                            );
+                                            *option_btn_rect = Some(btn_rect);
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(note.title())
+                                                                .family(semibold_family()),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                });
+                                let preview = note.preview(64);
+                                if !preview.is_empty() {
+                                    ui.label(
+                                        RichText::new(preview)
+                                            .small()
+                                            .family(FontFamily::Proportional)
+                                            .color(palette.muted_foreground),
+                                    );
+                                }
+                                if !note.labels().is_empty() {
+                                    ui.add_space(3.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for l in note.labels() {
+                                            let m = l.meta();
+                                            let c =
+                                                Color32::from_rgb(m.rgb[0], m.rgb[1], m.rgb[2]);
+                                            let (dot_rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(8.0, 8.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(dot_rect.center(), 3.5, c);
+                                            ui.label(
+                                                RichText::new(m.name)
+                                                    .small()
+                                                    .color(palette.muted_foreground),
+                                            );
+                                        }
+                                    });
+                                }
+
                                 ui.add_space(3.0);
+                                let folder_meta =
+                                    note.folder_id().and_then(|fid| notebook.folder(fid));
+                                let edited_str =
+                                    format_edited_date(note.updated_at_ms(), now_local);
                                 ui.horizontal_wrapped(|ui| {
-                                    for l in note.labels() {
-                                        let m = l.meta();
-                                        let c = Color32::from_rgb(m.rgb[0], m.rgb[1], m.rgb[2]);
-                                        let (dot_rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(8.0, 8.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(dot_rect.center(), 3.5, c);
-                                        ui.label(
-                                            RichText::new(m.name)
-                                                .small()
-                                                .color(palette.muted_foreground),
-                                        );
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if let Some(folder) = folder_meta {
+                                        let swatch = palette.folder_swatch(folder.color());
+                                        egui::Frame::NONE
+                                            .fill(swatch.fill)
+                                            .stroke(Stroke::new(1.0_f32, swatch.border))
+                                            .corner_radius(CornerRadius::same(4))
+                                            .inner_margin(egui::Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                                    let (f_rect, _) = ui.allocate_exact_size(
+                                                        Vec2::splat(10.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    paint_icon(
+                                                        ui.painter(),
+                                                        f_rect,
+                                                        swatch.accent,
+                                                        Icon::Folder,
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(folder.name())
+                                                            .small()
+                                                            .color(palette.foreground),
+                                                    );
+                                                });
+                                            });
                                     }
+                                    ui.label(
+                                        RichText::new(edited_str)
+                                            .small()
+                                            .color(palette.muted_foreground),
+                                    );
                                 });
                             }
+                        })
+                        .response
+                        .rect
+                };
 
-                            ui.add_space(3.0);
-                            let folder_meta = note.folder_id().and_then(|fid| notebook.folder(fid));
-                            let edited_str = format_edited_date(note.updated_at_ms(), now_local);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                if let Some(folder) = folder_meta {
-                                    let swatch = palette.folder_swatch(folder.color());
-                                    egui::Frame::NONE
-                                        .fill(swatch.fill)
-                                        .stroke(Stroke::new(1.0_f32, swatch.border))
-                                        .corner_radius(CornerRadius::same(4))
-                                        .inner_margin(egui::Margin::symmetric(5, 1))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 3.0;
-                                                let (f_rect, _) = ui.allocate_exact_size(
-                                                    Vec2::splat(10.0),
-                                                    Sense::hover(),
-                                                );
-                                                paint_icon(
-                                                    ui.painter(),
-                                                    f_rect,
-                                                    swatch.accent,
-                                                    Icon::Folder,
-                                                );
-                                                ui.label(
-                                                    RichText::new(folder.name())
-                                                        .small()
-                                                        .color(palette.foreground),
-                                                );
-                                            });
-                                        });
-                                }
-                                ui.label(
-                                    RichText::new(edited_str)
-                                        .small()
-                                        .color(palette.muted_foreground),
-                                );
-                            });
-                        }
-                    });
+                let (base_rect, visual_rect) = if offset_y.abs() > 0.1 {
+                    let h = state
+                        .note_slide
+                        .card_heights
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(64.0);
+                    let (base_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+                    let shifted_rect = base_rect.translate(Vec2::new(0.0, offset_y));
+                    let mut shifted_ui =
+                        ui.new_child(egui::UiBuilder::new().max_rect(shifted_rect));
+                    let painted_rect = render_card(
+                        &mut shifted_ui,
+                        state,
+                        &mut option_btn_rect,
+                        &mut cancel_rename,
+                        &mut commit_rename,
+                    );
+                    (base_rect, painted_rect)
+                } else {
+                    let rect = render_card(
+                        ui,
+                        state,
+                        &mut option_btn_rect,
+                        &mut cancel_rename,
+                        &mut commit_rename,
+                    );
+                    state
+                        .note_slide
+                        .card_heights
+                        .insert(id.clone(), rect.height());
+                    (rect, rect)
+                };
 
-                let rect = frame_resp.response.rect;
                 #[cfg(test)]
                 if card_rects.is_empty() {
                     ui.ctx().memory_mut(|m| {
                         m.data
-                            .insert_temp(egui::Id::new("debug-first-card-rect"), rect);
+                            .insert_temp(egui::Id::new("debug-first-card-rect"), base_rect);
                     });
                 }
-                card_rects.push((id.clone(), rect));
+                card_rects.push((id.clone(), base_rect));
 
                 let interact =
-                    clickable_cursor(ui.interact(rect, card_id, Sense::click_and_drag()));
+                    clickable_cursor(ui.interact(visual_rect, card_id, Sense::click_and_drag()));
 
                 if interact.clicked() && !state.is_dragging() {
-                    SurfaceTransition::pulse(ui.ctx(), card_id);
                     out_cmds.push(UiCommand::SelectNote(id.clone()));
                 }
                 if interact.double_clicked() {
@@ -516,6 +752,8 @@ pub(super) fn show(
                         state.drag = Some(SidebarDrag::Note {
                             id: id.clone(),
                             start_pos: pos,
+                            grab_offset: pos - visual_rect.min,
+                            card_size: visual_rect.size(),
                             active: false,
                             target: None,
                         });
@@ -542,7 +780,7 @@ pub(super) fn show(
                     );
                 }
 
-                ui.add_space(4.0);
+                ui.add_space(card_gap);
             }
 
             let rem_rect = ui.available_rect_before_wrap();
@@ -1099,6 +1337,8 @@ fn handle_sidebar_drag(
         SidebarDrag::Note {
             id,
             start_pos,
+            grab_offset,
+            card_size,
             active,
             target,
         } => {
@@ -1108,6 +1348,7 @@ fn handle_sidebar_drag(
                         *active = true;
                     }
                     if *active {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         let hovered_folder = folder_rects
                             .iter()
                             .find(|(_, r)| r.contains(cur))
@@ -1121,13 +1362,14 @@ fn handle_sidebar_drag(
                         if let Some(ft) = hovered_folder {
                             *target = Some(ft);
                         } else if !card_rects.is_empty() {
+                            let half_gap = state.note_slide.gap_px() * 0.5;
                             let mut chosen = None;
                             for (anchor_id, r) in card_rects {
                                 if cur.y <= r.center().y {
                                     chosen = Some((
                                         anchor_id.clone(),
                                         DropPlace::Before,
-                                        r.top() - 2.0,
+                                        r.top() - half_gap,
                                         r.left(),
                                         r.right(),
                                     ));
@@ -1140,7 +1382,7 @@ fn handle_sidebar_drag(
                                     (
                                         last_id.clone(),
                                         DropPlace::After,
-                                        r.bottom() + 2.0,
+                                        r.bottom() + half_gap,
                                         r.left(),
                                         r.right(),
                                     )
@@ -1155,7 +1397,13 @@ fn handle_sidebar_drag(
                         }
 
                         if let Some(drag_note) = notes.iter().find(|n| n.id() == id) {
-                            paint_drag_ghost(ui.ctx(), cur, drag_note.title(), palette);
+                            paint_note_drag_ghost(
+                                ui.ctx(),
+                                cur - *grab_offset,
+                                *card_size,
+                                drag_note,
+                                palette,
+                            );
                         }
                     }
                 }
@@ -1169,6 +1417,7 @@ fn handle_sidebar_drag(
                         out_cmds.push(UiCommand::AssignNoteFolder(id.clone(), None));
                     }
                     Some(NoteDropTarget::Reorder { anchor, place }) => {
+                        state.note_slide.reset();
                         out_cmds.push(UiCommand::ReorderNoteNear {
                             id: id.clone(),
                             anchor,
@@ -1240,6 +1489,50 @@ fn handle_sidebar_drag(
             }
         }
     }
+}
+
+fn paint_note_drag_ghost(
+    ctx: &egui::Context,
+    top_left: Pos2,
+    card_size: Vec2,
+    note: &Note,
+    palette: &Palette,
+) {
+    let width = card_size.x.max(120.0);
+    egui::Area::new(egui::Id::new("drag-ghost-note-card"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(top_left)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            egui::Frame::NONE
+                .fill(palette.popover.gamma_multiply(0.92))
+                .stroke(Stroke::new(1.25_f32, palette.ring))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width((width - 20.0).max(80.0));
+                    ui.multiply_opacity(0.92);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(note.title()).family(semibold_family()),
+                        )
+                        .truncate(),
+                    );
+                    let preview = note.preview(64);
+                    if !preview.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(preview)
+                                    .small()
+                                    .family(FontFamily::Proportional)
+                                    .color(palette.muted_foreground),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+        });
 }
 
 fn paint_drag_ghost(ctx: &egui::Context, cur: Pos2, label: &str, palette: &Palette) {
@@ -1853,5 +2146,169 @@ mod tests {
             "expected clicking first note card to emit SelectNote({first_id:?}), got {} cmds",
             cmds.len()
         );
+    }
+
+    #[test]
+    fn note_slide_targets_shift_neighbors_when_dragging_down_and_up() {
+        let a = NoteId::parse("a").unwrap();
+        let b = NoteId::parse("b").unwrap();
+        let c = NoteId::parse("c").unwrap();
+        let d = NoteId::parse("d").unwrap();
+        let visible = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+
+        let drag_down = SidebarDrag::Note {
+            id: a.clone(),
+            start_pos: Pos2::ZERO,
+            grab_offset: Vec2::ZERO,
+            card_size: Vec2::new(200.0, 60.0),
+            active: true,
+            target: Some(NoteDropTarget::Reorder {
+                anchor: c.clone(),
+                place: DropPlace::After,
+            }),
+        };
+        let down_targets =
+            NoteSlideAnim::compute_target_shift(&visible, Some(&drag_down), NOTE_CARD_GAP);
+        assert_eq!(down_targets.get(&a).copied().unwrap_or(0.0), 0.0);
+        assert_eq!(down_targets.get(&b).copied().unwrap_or(0.0), -64.0);
+        assert_eq!(down_targets.get(&c).copied().unwrap_or(0.0), -64.0);
+        assert_eq!(down_targets.get(&d).copied().unwrap_or(0.0), 0.0);
+
+        let drag_up = SidebarDrag::Note {
+            id: d.clone(),
+            start_pos: Pos2::ZERO,
+            grab_offset: Vec2::ZERO,
+            card_size: Vec2::new(200.0, 60.0),
+            active: true,
+            target: Some(NoteDropTarget::Reorder {
+                anchor: b.clone(),
+                place: DropPlace::Before,
+            }),
+        };
+        let up_targets =
+            NoteSlideAnim::compute_target_shift(&visible, Some(&drag_up), NOTE_CARD_GAP);
+        assert_eq!(up_targets.get(&a).copied().unwrap_or(0.0), 0.0);
+        assert_eq!(up_targets.get(&b).copied().unwrap_or(0.0), 64.0);
+        assert_eq!(up_targets.get(&c).copied().unwrap_or(0.0), 64.0);
+        assert_eq!(up_targets.get(&d).copied().unwrap_or(0.0), 0.0);
+
+        let drag_folder = SidebarDrag::Note {
+            id: a.clone(),
+            start_pos: Pos2::ZERO,
+            grab_offset: Vec2::ZERO,
+            card_size: Vec2::new(200.0, 60.0),
+            active: true,
+            target: Some(NoteDropTarget::AssignFolder(FolderId::new_v4())),
+        };
+        assert!(
+            NoteSlideAnim::compute_target_shift(&visible, Some(&drag_folder), NOTE_CARD_GAP)
+                .is_empty()
+        );
+
+        let drag_unfile = SidebarDrag::Note {
+            id: a,
+            start_pos: Pos2::ZERO,
+            grab_offset: Vec2::ZERO,
+            card_size: Vec2::new(200.0, 60.0),
+            active: true,
+            target: Some(NoteDropTarget::Unfile),
+        };
+        assert!(
+            NoteSlideAnim::compute_target_shift(&visible, Some(&drag_unfile), NOTE_CARD_GAP)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn note_slide_anim_converges_and_resets_on_drop() {
+        let a = NoteId::parse("a").unwrap();
+        let b = NoteId::parse("b").unwrap();
+        let visible = vec![a.clone(), b.clone()];
+        let mut targets = HashMap::new();
+        targets.insert(b.clone(), -64.0);
+
+        let ctx = egui::Context::default();
+        let mut anim = NoteSlideAnim::default();
+
+        let mut prev = 0.0_f32;
+        for frame in 1..=40 {
+            let raw = egui::RawInput {
+                time: Some(frame as f64 * (1.0 / 60.0)),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                anim.step(ctx, &visible, &targets, true);
+            });
+            let cur = anim.offset(&b);
+            assert!(cur <= prev, "offset should move monotonically toward -64.0");
+            assert!(cur >= -64.0, "offset should not overshoot -64.0");
+            prev = cur;
+        }
+        assert_eq!(anim.offset(&b), -64.0);
+        assert_eq!(anim.offset(&a), 0.0);
+
+        anim.reset();
+        assert_eq!(anim.offset(&b), 0.0);
+    }
+
+    #[test]
+    fn note_slide_gap_expands_on_drag_and_collapses_on_release() {
+        let a = NoteId::parse("a").unwrap();
+        let b = NoteId::parse("b").unwrap();
+        let visible = vec![a, b];
+        let targets = HashMap::new();
+
+        let ctx = egui::Context::default();
+        let mut anim = NoteSlideAnim::default();
+        assert_eq!(anim.gap_px(), NOTE_CARD_GAP);
+
+        let mut prev_gap = anim.gap_px();
+        for frame in 1..=40 {
+            let raw = egui::RawInput {
+                time: Some(frame as f64 * (1.0 / 60.0)),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                anim.step(ctx, &visible, &targets, true);
+            });
+            let cur_gap = anim.gap_px();
+            assert!(
+                cur_gap >= prev_gap,
+                "gap should expand monotonically while dragging"
+            );
+            assert!(
+                cur_gap <= NoteSlideAnim::DRAG_CARD_GAP,
+                "gap should not overshoot DRAG_CARD_GAP"
+            );
+            prev_gap = cur_gap;
+        }
+        assert_eq!(anim.gap_px(), NoteSlideAnim::DRAG_CARD_GAP);
+
+        anim.reset();
+        assert_eq!(anim.gap_px(), NoteSlideAnim::DRAG_CARD_GAP);
+
+        for frame in 41..=80 {
+            let raw = egui::RawInput {
+                time: Some(frame as f64 * (1.0 / 60.0)),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                anim.step(ctx, &visible, &targets, false);
+            });
+            let cur_gap = anim.gap_px();
+            assert!(
+                cur_gap <= prev_gap,
+                "gap should collapse monotonically after release"
+            );
+            assert!(
+                cur_gap >= NOTE_CARD_GAP,
+                "gap should not undershoot NOTE_CARD_GAP"
+            );
+            prev_gap = cur_gap;
+        }
+        assert_eq!(anim.gap_px(), NOTE_CARD_GAP);
     }
 }
