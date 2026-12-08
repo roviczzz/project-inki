@@ -316,8 +316,13 @@ pub(super) fn show_rich_editor(
     // selection so TextEdit neither collapses the selection nor paints a 1-frame caret jump.
     let saved_pointer = preserve_selection_on_secondary
         .then(|| ui.ctx().input_mut(|i| std::mem::take(&mut i.pointer)));
-    let show_hint =
-        bridge.doc.lines().first().copied().unwrap_or(LineKind::Body) == LineKind::Body;
+    let show_hint = bridge
+        .doc
+        .lines()
+        .first()
+        .copied()
+        .unwrap_or(LineKind::Body)
+        == LineKind::Body;
     let mut text_edit = TextEdit::multiline(&mut bridge)
         .id(edit_id)
         .frame(false)
@@ -521,7 +526,11 @@ fn line_height_for(size: f32, is_heading: bool, display_font: DisplayFont) -> Op
     Some(size * mult)
 }
 
-fn line_style_for(kind: LineKind, scale: f32, palette: &Palette) -> (f32, Color32, bool, bool, bool, f32) {
+fn line_style_for(
+    kind: LineKind,
+    scale: f32,
+    palette: &Palette,
+) -> (f32, Color32, bool, bool, bool, f32) {
     match kind {
         LineKind::Heading(HeadingLevel::H1) => (
             H1_BASE_SIZE * scale,

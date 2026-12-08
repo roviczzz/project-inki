@@ -1468,8 +1468,7 @@ mod tests {
 
     #[test]
     fn backspace_at_first_line_non_empty_bullet_clears_bullet_and_keeps_text() {
-        let mut doc =
-            RichDoc::from_parts("hello".to_string(), vec![LineKind::BulletList], vec![]);
+        let mut doc = RichDoc::from_parts("hello".to_string(), vec![LineKind::BulletList], vec![]);
         assert!(doc.try_backspace_list_at(0));
         assert_eq!(doc.lines(), &[LineKind::Body]);
         assert_eq!(doc.as_str(), "hello");
@@ -1477,8 +1476,7 @@ mod tests {
 
     #[test]
     fn backspace_mid_line_leaves_bullet_intact() {
-        let mut doc =
-            RichDoc::from_parts("hello".to_string(), vec![LineKind::BulletList], vec![]);
+        let mut doc = RichDoc::from_parts("hello".to_string(), vec![LineKind::BulletList], vec![]);
         assert!(!doc.try_backspace_list_at(2));
         assert_eq!(doc.lines(), &[LineKind::BulletList]);
     }
