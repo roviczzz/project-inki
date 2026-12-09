@@ -1,5 +1,6 @@
 mod attachments;
 mod editor;
+mod onboarding;
 mod palette;
 mod photo_viewer;
 mod platform;
@@ -29,6 +30,7 @@ pub(super) enum FolderAuthAction {
     Unlock {
         folder_id: FolderId,
         select_on_unlock: bool,
+        select_note: Option<NoteId>,
     },
     SetPasscode(FolderId),
     ChangePasscode(FolderId),
@@ -54,6 +56,17 @@ pub(super) enum UiCommand {
     RenameNote(NoteId, String),
     DuplicateNote(NoteId),
     ToggleNoteLabel(NoteId, LabelId),
+    CreateLabel {
+        name: String,
+        rgb: [u8; 3],
+        assign_note: Option<NoteId>,
+    },
+    UpdateLabel {
+        id: LabelId,
+        name: String,
+        rgb: [u8; 3],
+    },
+    DeleteLabel(LabelId),
     MoveNote(NoteId, MoveDirection, Option<FolderId>),
     ReorderNoteNear {
         id: NoteId,
@@ -103,6 +116,11 @@ pub(super) enum UiCommand {
     OpenTarget(LinkTarget),
     OpenTargetExternal(LinkTarget),
     ShowBanner(String),
+    CompleteOnboarding {
+        create_starter_note: bool,
+    },
+    SkipOnboarding,
+    OpenOnboarding,
 }
 
 #[derive(Default)]
@@ -154,6 +172,7 @@ pub struct InkiApp {
     editor: editor::EditorState,
     palette: palette::PaletteState,
     settings: settings::SettingsState,
+    onboarding: onboarding::OnboardingState,
     photo_viewer: photo_viewer::PhotoViewerState,
     mobile_drawer_open: bool,
     status_banner: Option<String>,
@@ -164,18 +183,20 @@ impl InkiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, config: AppConfig) -> Result<Self, String> {
         let data_dir = crate::resolve_data_dir(config.data_dir).map_err(|e| e.to_string())?;
         let prefs = platform::UserPrefs::load(&data_dir);
-        Self::with_prefs(cc, prefs)
+        Self::with_prefs(cc, prefs, config.force_onboarding)
     }
 
     pub(crate) fn with_prefs(
         cc: &eframe::CreationContext<'_>,
         prefs: platform::UserPrefs,
+        force_onboarding: bool,
     ) -> Result<Self, String> {
         let notebook = Notebook::open(prefs.data_dir()).map_err(|e| e.to_string())?;
         let initial_settings = prefs.settings();
         configure_egui(&cc.egui_ctx, initial_settings.appearance());
 
         let logos = ThemeLogos::load(&cc.egui_ctx);
+        let open_onboarding = force_onboarding || !initial_settings.onboarding_completed;
 
         Ok(Self {
             notebook,
@@ -188,6 +209,7 @@ impl InkiApp {
             editor: editor::EditorState::default(),
             palette: palette::PaletteState::default(),
             settings: settings::SettingsState::default(),
+            onboarding: onboarding::OnboardingState::new(open_onboarding),
             photo_viewer: photo_viewer::PhotoViewerState::default(),
             mobile_drawer_open: false,
             status_banner: None,
@@ -196,7 +218,7 @@ impl InkiApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<UiCommand>) {
-        if self.photo_viewer.is_open() {
+        if self.photo_viewer.is_open() || self.onboarding.open {
             return;
         }
         let mut export_current = false;
@@ -242,6 +264,7 @@ impl InkiApp {
         let is_compact = width < RESPONSIVE_BREAKPOINT_PX;
         let mut editor_outcome = editor::EditorFrameOutcome::default();
 
+        self.editor.photo_cache.sync_notebook(ctx, &self.notebook);
         let active_logo = self.logos.for_mode(palette.mode);
         if !is_compact {
             egui::SidePanel::left("inki-sidebar")
@@ -258,6 +281,7 @@ impl InkiApp {
                         ui,
                         &self.notebook,
                         &mut self.sidebar,
+                        &mut self.editor.photo_cache,
                         &palette,
                         active_logo,
                         cmds,
@@ -272,6 +296,7 @@ impl InkiApp {
                 .corner_radius(egui::CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(10, 8));
             egui::Window::new("Notes")
+                .title_bar(false)
                 .interactable(transition.interactive)
                 .collapsible(false)
                 .resizable(false)
@@ -287,10 +312,12 @@ impl InkiApp {
                 ))
                 .show(ctx, |ui| {
                     transition.apply_content_opacity(ui);
+                    ModalTransition::show_header(ui, "Notes");
                     sidebar::show(
                         ui,
                         &self.notebook,
                         &mut self.sidebar,
+                        &mut self.editor.photo_cache,
                         &palette,
                         active_logo,
                         cmds,
@@ -318,6 +345,7 @@ impl InkiApp {
 
                 let overlays_open = self.palette.open
                     || self.settings.open
+                    || self.onboarding.open
                     || self.sidebar.has_modal_open()
                     || self.photo_viewer.is_open();
                 let chrome_ribbon = editor::ChromeRibbonState {
@@ -359,6 +387,15 @@ impl InkiApp {
             cmds,
         );
 
+        onboarding::show(
+            ctx,
+            &mut self.onboarding,
+            app_settings,
+            &palette,
+            active_logo,
+            cmds,
+        );
+
         photo_viewer::show(
             ctx,
             &self.notebook,
@@ -391,8 +428,18 @@ impl InkiApp {
                 self.mobile_drawer_open = false;
             }
             UiCommand::SelectNote(id) => {
-                self.notebook.select_note(Some(&id));
-                self.mobile_drawer_open = false;
+                if self.notebook.select_note(Some(&id)) {
+                    self.mobile_drawer_open = false;
+                } else if let Some(folder_id) = self.notebook.locked_folder_for_note(&id) {
+                    self.sidebar.open_folder_auth(
+                        FolderAuthAction::Unlock {
+                            folder_id,
+                            select_on_unlock: true,
+                            select_note: Some(id),
+                        },
+                        &self.notebook,
+                    );
+                }
             }
             UiCommand::RenameNote(id, title) => {
                 self.notebook.rename_note(&id, &title);
@@ -401,7 +448,24 @@ impl InkiApp {
                 self.notebook.duplicate_note(&id);
             }
             UiCommand::ToggleNoteLabel(id, label) => {
-                self.notebook.toggle_label(&id, label);
+                self.notebook.toggle_label(&id, &label);
+            }
+            UiCommand::CreateLabel {
+                name,
+                rgb,
+                assign_note,
+            } => {
+                if let Some(lid) = self.notebook.create_label(&name, rgb) {
+                    if let Some(nid) = assign_note {
+                        self.notebook.toggle_label(&nid, &lid);
+                    }
+                }
+            }
+            UiCommand::UpdateLabel { id, name, rgb } => {
+                self.notebook.update_label(&id, &name, rgb);
+            }
+            UiCommand::DeleteLabel(id) => {
+                self.notebook.delete_label(&id);
             }
             UiCommand::MoveNote(id, dir, scope) => {
                 self.notebook.move_note_in_scope(&id, dir, scope.as_ref());
@@ -527,18 +591,31 @@ impl InkiApp {
                     match &action {
                         FolderAuthAction::Unlock {
                             folder_id,
-                            select_on_unlock: true,
+                            select_on_unlock,
+                            select_note,
                         } => {
-                            self.sidebar.select_folder(folder_id.clone());
-                            self.mobile_drawer_open = false;
+                            if *select_on_unlock {
+                                if let Some(prev) = self.sidebar.active_folder().cloned() {
+                                    if &prev != folder_id {
+                                        self.notebook.lock_folder(&prev);
+                                    }
+                                }
+                                self.sidebar.select_folder(folder_id.clone());
+                                self.mobile_drawer_open = false;
+                            }
+                            if let Some(nid) = select_note {
+                                self.notebook.select_note(Some(nid));
+                                self.mobile_drawer_open = false;
+                            }
                         }
-                        FolderAuthAction::DeleteLocked(fid) => {
+                        FolderAuthAction::SetPasscode(fid)
+                        | FolderAuthAction::DeleteLocked(fid) => {
                             self.sidebar.clear_active_if(fid);
                         }
                         _ => {}
                     }
                 }
-                self.sidebar.apply_auth_result(res);
+                self.sidebar.apply_auth_result(ctx, res);
             }
             UiCommand::LockFolder(id) => {
                 if self.notebook.lock_folder(&id) {
@@ -573,6 +650,25 @@ impl InkiApp {
             }
             UiCommand::ShowBanner(msg) => {
                 self.status_banner = Some(msg);
+            }
+            UiCommand::CompleteOnboarding {
+                create_starter_note,
+            } => {
+                self.onboarding.close();
+                self.prefs.update(|s| s.onboarding_completed = true);
+                if create_starter_note {
+                    let (_, doc) = RichDoc::from_markdown(onboarding::starter_note_markdown());
+                    self.notebook
+                        .add_note_in_folder(Some("Welcome to Inki"), doc, &[], None);
+                }
+            }
+            UiCommand::SkipOnboarding => {
+                self.onboarding.close();
+                self.prefs.update(|s| s.onboarding_completed = true);
+            }
+            UiCommand::OpenOnboarding => {
+                self.settings.close();
+                self.onboarding.open();
             }
         }
     }
@@ -722,6 +818,7 @@ mod tests {
             editor: editor::EditorState::default(),
             palette: palette::PaletteState::default(),
             settings: settings::SettingsState::default(),
+            onboarding: onboarding::OnboardingState::new(false),
             photo_viewer: photo_viewer::PhotoViewerState::default(),
             mobile_drawer_open: false,
             status_banner: None,
@@ -871,5 +968,122 @@ mod tests {
             Some(expected),
             "exiting without a sampled normal viewport must preserve previously saved size"
         );
+    }
+
+    #[test]
+    fn setting_passcode_locks_folder_and_locked_note_access_prompts_passcode() {
+        let dir = TempDir::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = test_app(dir.path(), ctx.zoom_factor());
+
+        let folder_id = app.notebook.create_folder("Private").unwrap();
+        let secret_note = app.notebook.add_note_in_folder(
+            Some("Secret"),
+            RichDoc::empty(),
+            &[],
+            Some(&folder_id),
+        );
+        app.sidebar.select_folder(folder_id.clone());
+        assert_eq!(app.notebook.selected_id(), Some(&secret_note));
+        assert_eq!(app.sidebar.active_folder(), Some(&folder_id));
+
+        app.dispatch(
+            &ctx,
+            UiCommand::SubmitFolderAuth {
+                action: FolderAuthAction::SetPasscode(folder_id.clone()),
+                current: String::new(),
+                next: "1234".to_string(),
+            },
+        );
+        assert!(app.notebook.is_folder_locked(&folder_id));
+        assert_eq!(app.sidebar.active_folder(), None);
+        assert_eq!(app.notebook.selected_id(), None);
+        assert!(app.notebook.notes().is_empty());
+        assert!(!app.sidebar.has_modal_open());
+
+        app.dispatch(&ctx, UiCommand::SelectNote(secret_note.clone()));
+        assert_eq!(app.notebook.selected_id(), None);
+        assert!(app.sidebar.has_modal_open());
+
+        app.dispatch(
+            &ctx,
+            UiCommand::SubmitFolderAuth {
+                action: FolderAuthAction::Unlock {
+                    folder_id: folder_id.clone(),
+                    select_on_unlock: true,
+                    select_note: Some(secret_note.clone()),
+                },
+                current: "0000".to_string(),
+                next: String::new(),
+            },
+        );
+        assert!(app.notebook.is_folder_locked(&folder_id));
+        assert_eq!(app.notebook.selected_id(), None);
+        assert!(app.sidebar.has_modal_open());
+
+        app.dispatch(
+            &ctx,
+            UiCommand::SubmitFolderAuth {
+                action: FolderAuthAction::Unlock {
+                    folder_id: folder_id.clone(),
+                    select_on_unlock: true,
+                    select_note: Some(secret_note.clone()),
+                },
+                current: "1234".to_string(),
+                next: String::new(),
+            },
+        );
+        assert!(!app.notebook.is_folder_locked(&folder_id));
+        assert!(!app.sidebar.has_modal_open());
+        assert_eq!(app.sidebar.active_folder(), Some(&folder_id));
+        assert_eq!(app.notebook.selected_id(), Some(&secret_note));
+
+        app.dispatch(&ctx, UiCommand::LockFolder(folder_id.clone()));
+        assert!(app.notebook.is_folder_locked(&folder_id));
+        assert_eq!(app.sidebar.active_folder(), None);
+        assert_eq!(app.notebook.selected_id(), None);
+    }
+
+    #[test]
+    fn unlocking_another_protected_folder_locks_previous_active_protected_folder() {
+        let dir = TempDir::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = test_app(dir.path(), ctx.zoom_factor());
+
+        let folder_a = app.notebook.create_folder("Vault A").unwrap();
+        let folder_b = app.notebook.create_folder("Vault B").unwrap();
+        app.notebook.set_folder_passcode(&folder_a, "1111").unwrap();
+        app.notebook.set_folder_passcode(&folder_b, "2222").unwrap();
+
+        app.dispatch(
+            &ctx,
+            UiCommand::SubmitFolderAuth {
+                action: FolderAuthAction::Unlock {
+                    folder_id: folder_a.clone(),
+                    select_on_unlock: true,
+                    select_note: None,
+                },
+                current: "1111".to_string(),
+                next: String::new(),
+            },
+        );
+        assert!(!app.notebook.is_folder_locked(&folder_a));
+        assert_eq!(app.sidebar.active_folder(), Some(&folder_a));
+
+        app.dispatch(
+            &ctx,
+            UiCommand::SubmitFolderAuth {
+                action: FolderAuthAction::Unlock {
+                    folder_id: folder_b.clone(),
+                    select_on_unlock: true,
+                    select_note: None,
+                },
+                current: "2222".to_string(),
+                next: String::new(),
+            },
+        );
+        assert!(app.notebook.is_folder_locked(&folder_a));
+        assert!(!app.notebook.is_folder_locked(&folder_b));
+        assert_eq!(app.sidebar.active_folder(), Some(&folder_b));
     }
 }

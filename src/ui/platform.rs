@@ -48,9 +48,9 @@ fn round_positive_logical(raw: [f32; 2]) -> Option<[u32; 2]> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RibbonMode {
+    #[default]
     AlwaysShow,
     OnHover,
-    #[default]
     Off,
 }
 
@@ -95,6 +95,7 @@ pub(crate) struct AppSettings {
     pub reduced_motion: bool,
     pub default_zoom: ZoomLevel,
     pub window_size: Option<WindowSize>,
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -103,10 +104,11 @@ impl Default for AppSettings {
             theme_mode: ThemeMode::Light,
             font_preference: FontPreference::Auto,
             line_numbers: true,
-            ribbon_mode: RibbonMode::Off,
+            ribbon_mode: RibbonMode::AlwaysShow,
             reduced_motion: false,
             default_zoom: ZoomLevel::DEFAULT,
             window_size: None,
+            onboarding_completed: false,
         }
     }
 }
@@ -141,6 +143,8 @@ struct StoredPrefs {
         deserialize_with = "deserialize_window_size_lossy"
     )]
     window_size: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    onboarding_completed: Option<bool>,
 }
 
 fn deserialize_window_size_lossy<'de, D>(deserializer: D) -> Result<Option<[f32; 2]>, D::Error>
@@ -174,7 +178,9 @@ impl UserPrefs {
         let font_preference = match stored.display_font.as_deref() {
             Some("auto") | None => FontPreference::Auto,
             Some("geist") => FontPreference::Fixed(DisplayFont::Geist),
-            Some("jetbrains-mono") => FontPreference::Fixed(DisplayFont::JetBrainsMono),
+            Some("geist-mono") | Some("jetbrains-mono") => {
+                FontPreference::Fixed(DisplayFont::GeistMono)
+            }
             Some(_) => defaults.font_preference,
         };
         let line_numbers = stored.line_numbers.unwrap_or(defaults.line_numbers);
@@ -191,6 +197,9 @@ impl UserPrefs {
         let window_size = stored
             .window_size
             .and_then(WindowSize::from_logical_clamped);
+        let onboarding_completed = stored
+            .onboarding_completed
+            .unwrap_or(defaults.onboarding_completed);
 
         Self {
             data_dir: data_dir.to_path_buf(),
@@ -203,6 +212,7 @@ impl UserPrefs {
                 reduced_motion,
                 default_zoom,
                 window_size,
+                onboarding_completed,
             },
             last_error: None,
         }
@@ -249,7 +259,7 @@ impl UserPrefs {
             dark_mode: Some(self.settings.theme_mode == ThemeMode::Dark),
             display_font: Some(match self.settings.font_preference {
                 FontPreference::Auto => "auto".to_owned(),
-                FontPreference::Fixed(DisplayFont::JetBrainsMono) => "jetbrains-mono".to_owned(),
+                FontPreference::Fixed(DisplayFont::GeistMono) => "geist-mono".to_owned(),
                 FontPreference::Fixed(DisplayFont::Geist) => "geist".to_owned(),
             }),
             line_numbers: Some(self.settings.line_numbers),
@@ -257,6 +267,7 @@ impl UserPrefs {
             reduced_motion: Some(self.settings.reduced_motion),
             default_zoom_percent: Some(self.settings.default_zoom.percent()),
             window_size: self.settings.window_size.map(WindowSize::to_logical),
+            onboarding_completed: Some(self.settings.onboarding_completed),
         };
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -653,10 +664,10 @@ mod tests {
     }
 
     #[test]
-    fn ribbon_mode_defaults_to_off_and_ignores_legacy_show_ribbon() {
+    fn ribbon_mode_defaults_to_always_show_and_ignores_legacy_show_ribbon() {
         let dir = TempDir::new().unwrap();
         let default_prefs = UserPrefs::load(dir.path());
-        assert_eq!(default_prefs.settings().ribbon_mode, RibbonMode::Off);
+        assert_eq!(default_prefs.settings().ribbon_mode, RibbonMode::AlwaysShow);
 
         fs::write(
             dir.path().join("preferences.json"),
@@ -664,7 +675,7 @@ mod tests {
         )
         .unwrap();
         let migrated = UserPrefs::load(dir.path());
-        assert_eq!(migrated.settings().ribbon_mode, RibbonMode::Off);
+        assert_eq!(migrated.settings().ribbon_mode, RibbonMode::AlwaysShow);
 
         let mut mutable = migrated;
         mutable.update(|s| s.ribbon_mode = RibbonMode::OnHover);
@@ -672,5 +683,19 @@ mod tests {
         assert_eq!(reloaded.settings().ribbon_mode, RibbonMode::OnHover);
         assert!(reloaded.settings().ribbon_mode.is_visible(true));
         assert!(!reloaded.settings().ribbon_mode.is_visible(false));
+    }
+
+    #[test]
+    fn onboarding_completed_defaults_false_and_roundtrips() {
+        let dir = TempDir::new().unwrap();
+        let mut prefs = UserPrefs::load(dir.path());
+        assert!(!prefs.settings().onboarding_completed);
+
+        let outcome = prefs.update(|s| s.onboarding_completed = true);
+        assert!(outcome.changed);
+        assert!(!outcome.appearance_changed);
+
+        let reloaded = UserPrefs::load(dir.path());
+        assert!(reloaded.settings().onboarding_completed);
     }
 }

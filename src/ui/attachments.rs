@@ -15,7 +15,7 @@ const MAX_TEXTURE_SIDE: u32 = 2048;
 const MAX_CACHE_ENTRIES: usize = 32;
 const MAX_CACHE_BYTES: usize = 96 * 1024 * 1024;
 const MAX_PENDING_JOBS: usize = 32;
-const PHOTO_MAX_HEIGHT_BASE: f32 = 380.0;
+const PHOTO_THUMB_SIZE_BASE: f32 = 180.0;
 const PHOTO_CARD_PAD: f32 = 8.0;
 
 /// Borrowed view of a decoded GPU texture owned by `PhotoCache`.
@@ -342,6 +342,21 @@ impl PhotoCache {
         if let Some(note_id) = notebook.selected_id().cloned() {
             self.ensure_requested(ctx, &note_id, notebook, target);
         }
+        self.lookup_loaded(target)
+    }
+
+    pub(super) fn resolve_note_photo(
+        &mut self,
+        ctx: &Context,
+        note_id: &NoteId,
+        notebook: &Notebook,
+        target: &LinkTarget,
+    ) -> Result<PhotoTexture<'_>, String> {
+        self.ensure_requested(ctx, note_id, notebook, target);
+        self.lookup_loaded(target)
+    }
+
+    fn lookup_loaded(&self, target: &LinkTarget) -> Result<PhotoTexture<'_>, String> {
         match self.entries.get(target).map(|e| &e.state) {
             Some(PhotoLoadState::Loaded {
                 texture,
@@ -492,6 +507,7 @@ impl PhotoCache {
 
 /// Computes aspect-preserving display size fitted within `(max_width, max_height)`
 /// without upscaling past `pixel_size * max_upscale`.
+#[cfg(test)]
 pub(super) fn fit_photo_size(
     pixel_size: [usize; 2],
     max_width: f32,
@@ -504,6 +520,37 @@ pub(super) fn fit_photo_size(
     let mh = max_height.max(1.0);
     let scale = (mw / w).min(mh / h).min(max_upscale.max(1.0));
     Vec2::new((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
+/// Returns a uniform square thumbnail size for attachment photos, independent
+/// of individual photo dimensions.
+pub(super) fn uniform_photo_thumb_size(max_width: f32, zoom: ZoomLevel) -> Vec2 {
+    let side = (PHOTO_THUMB_SIZE_BASE * zoom.scale())
+        .min(max_width)
+        .max(48.0);
+    Vec2::splat(side)
+}
+
+/// Computes center-cropped UV coordinates so a photo of `pixel_size` fills
+/// `target_size` without distortion.
+pub(super) fn cover_uv(pixel_size: [usize; 2], target_size: Vec2) -> egui::Rect {
+    let w = pixel_size[0] as f32;
+    let h = pixel_size[1] as f32;
+    if w <= 0.0 || h <= 0.0 || target_size.x <= 0.0 || target_size.y <= 0.0 {
+        return egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+    }
+    let src_aspect = w / h;
+    let dst_aspect = target_size.x / target_size.y;
+    if (src_aspect - dst_aspect).abs() < f32::EPSILON {
+        return egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+    }
+    if src_aspect > dst_aspect {
+        let pad = (1.0 - dst_aspect / src_aspect) * 0.5;
+        egui::Rect::from_min_max(egui::Pos2::new(pad, 0.0), egui::Pos2::new(1.0 - pad, 1.0))
+    } else {
+        let pad = (1.0 - src_aspect / dst_aspect) * 0.5;
+        egui::Rect::from_min_max(egui::Pos2::new(0.0, pad), egui::Pos2::new(1.0, 1.0 - pad))
+    }
 }
 
 /// Renders local photo cards (for `Attachment`/`File` targets where `is_image()` is true)
@@ -556,8 +603,7 @@ pub(super) fn show_attachments_section(
         ui.add_space(4.0);
 
         let max_img_w = (ui.available_width() - PHOTO_CARD_PAD * 2.0).max(48.0);
-        let max_img_h = PHOTO_MAX_HEIGHT_BASE * zoom.scale();
-        let max_upscale = zoom.scale().max(1.0);
+        let display_size = uniform_photo_thumb_size(max_img_w, zoom);
         let mut retry_target: Option<LinkTarget> = None;
 
         for target in &local_photos {
@@ -584,12 +630,11 @@ pub(super) fn show_attachments_section(
                         original_size,
                         ..
                     }) => {
-                        let display_size =
-                            fit_photo_size(*pixel_size, max_img_w, max_img_h, max_upscale);
                         let (img_rect, img_resp) =
                             ui.allocate_exact_size(display_size, Sense::click());
                         if ui.is_rect_visible(img_rect) {
                             egui::Image::from_texture((texture.id(), display_size))
+                                .uv(cover_uv(*pixel_size, display_size))
                                 .corner_radius(CornerRadius::same(6))
                                 .paint_at(ui, img_rect);
                         }
@@ -708,4 +753,22 @@ fn decode_and_resize_photo(path: Option<&Path>) -> Result<DecodedRgba, String> {
         original_size,
         byte_size,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uniform_photo_thumb_size_is_fixed_square_and_clamped() {
+        let normal = uniform_photo_thumb_size(400.0, ZoomLevel::default());
+        assert_eq!(normal.x, normal.y);
+        assert_eq!(normal.x, PHOTO_THUMB_SIZE_BASE);
+
+        let narrow = uniform_photo_thumb_size(100.0, ZoomLevel::default());
+        assert_eq!(narrow, Vec2::splat(100.0));
+
+        let tiny = uniform_photo_thumb_size(20.0, ZoomLevel::default());
+        assert_eq!(tiny, Vec2::splat(48.0));
+    }
 }
