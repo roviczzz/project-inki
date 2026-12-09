@@ -1,6 +1,8 @@
 use super::{geist_mono_family, title_family, Appearance, Palette, ThemeMode};
+use egui::epaint::PathShape;
 use egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals,
+    Color32, Context, CornerRadius, FontFamily, FontId, Margin, Pos2, Rect, Sense, Stroke,
+    StrokeKind, TextStyle, Vec2, Visuals,
 };
 
 /// Concentric corner-radius scale modeled on Ariakit `ak-frame`.
@@ -153,6 +155,79 @@ impl ModalTransition {
         ui.multiply_opacity(self.progress);
         if !self.interactive {
             ui.disable();
+        }
+    }
+
+    pub fn show_header(ui: &mut egui::Ui, title: &str) {
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new(title).size(16.0).strong());
+        });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(6.0);
+    }
+}
+
+/// Decaying horizontal impulse shake for modal validation or authentication errors.
+#[derive(Debug, Clone, Copy)]
+pub struct ImpulseShake {
+    pub offset_x: f32,
+    pub active: bool,
+}
+
+impl ImpulseShake {
+    const DURATION_SECS: f32 = 0.28;
+    const AMPLITUDE_PX: f32 = 6.0;
+    const CYCLES: f32 = 3.0;
+
+    pub fn trigger(ctx: &Context, id: egui::Id) {
+        if effective_duration(ctx, Self::DURATION_SECS) == 0.0 {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        ctx.memory_mut(|m| m.data.insert_temp(id, now));
+        ctx.request_repaint();
+    }
+
+    pub fn clear(ctx: &Context, id: egui::Id) {
+        ctx.memory_mut(|m| m.data.remove::<f64>(id));
+    }
+
+    pub fn begin(ctx: &Context, id: egui::Id) -> Self {
+        let duration = effective_duration(ctx, Self::DURATION_SECS);
+        if duration == 0.0 {
+            Self::clear(ctx, id);
+            return Self {
+                offset_x: 0.0,
+                active: false,
+            };
+        }
+
+        let Some(t0) = ctx.memory(|m| m.data.get_temp::<f64>(id)) else {
+            return Self {
+                offset_x: 0.0,
+                active: false,
+            };
+        };
+
+        let now = ctx.input(|i| i.time);
+        let elapsed = (now - t0).max(0.0) as f32;
+        if elapsed >= duration {
+            Self::clear(ctx, id);
+            return Self {
+                offset_x: 0.0,
+                active: false,
+            };
+        }
+
+        let t = (elapsed / duration).clamp(0.0, 1.0);
+        let decay = (1.0 - t).powi(2);
+        let offset_x =
+            (t * std::f32::consts::TAU * Self::CYCLES).sin() * Self::AMPLITUDE_PX * decay;
+        ctx.request_repaint();
+        Self {
+            offset_x,
+            active: true,
         }
     }
 }
@@ -415,7 +490,9 @@ pub fn primary_button(
     palette: &Palette,
 ) -> egui::Response {
     let text: egui::WidgetText = label.into();
-    let rich = egui::RichText::new(text.text()).color(palette.brand_accent_foreground);
+    let rich = egui::RichText::new(text.text())
+        .family(super::semibold_family())
+        .color(palette.brand_accent_foreground);
     let prev = ui.visuals().widgets.clone();
     {
         let w = &mut ui.visuals_mut().widgets;
@@ -434,46 +511,106 @@ pub fn primary_button(
     clickable_cursor(resp)
 }
 
-/// Renders an `egui::Checkbox` with a 4px floor radius so 14-16px boxes stay rounded squares rather than circles.
+/// Paints a rounded checkbox with a smooth, reduced-motion-aware fill and checkmark transition.
+pub fn paint_animated_checkbox(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    checked: bool,
+    hovered: bool,
+    palette: &Palette,
+) {
+    let duration = effective_duration(ui.ctx(), 0.14);
+    let t = ui.ctx().animate_bool_with_time(id, checked, duration);
+
+    let radius = FrameScale::FLOOR.corner_radius();
+    let unchecked_stroke = if hovered {
+        palette.foreground
+    } else {
+        palette.border
+    };
+    let fill = lerp_color(palette.card, palette.brand_accent, t);
+    let stroke_color = lerp_color(unchecked_stroke, palette.brand_accent, t);
+
+    ui.painter().rect(
+        rect,
+        radius,
+        fill,
+        Stroke::new(1.5_f32, stroke_color),
+        StrokeKind::Inside,
+    );
+
+    if t > 0.01 {
+        let center = rect.center();
+        let base_s = rect.width().min(rect.height()) / 20.0;
+        let s = base_s * (0.7 + 0.3 * t);
+        let pt = |dx: f32, dy: f32| Pos2::new(center.x + dx * s, center.y + dy * s);
+        let check_color = palette.brand_accent_foreground.gamma_multiply(t);
+        ui.painter().add(PathShape::line(
+            vec![pt(-4.5, 0.3), pt(-1.2, 3.6), pt(4.8, -3.2)],
+            Stroke::new(2.0 * base_s, check_color),
+        ));
+    }
+}
+
+/// Renders an animated rounded checkbox with a clickable label in the shared brand-accent style.
 pub fn rounded_checkbox(
     ui: &mut egui::Ui,
     checked: &mut bool,
     label: impl Into<egui::WidgetText>,
+    palette: &Palette,
 ) -> egui::Response {
-    let prev = {
-        let w = &ui.visuals().widgets;
-        [
-            w.noninteractive.corner_radius,
-            w.inactive.corner_radius,
-            w.hovered.corner_radius,
-            w.active.corner_radius,
-            w.open.corner_radius,
-        ]
-    };
-    set_widget_corner_radius(
-        &mut ui.visuals_mut().widgets,
-        FrameScale::FLOOR.corner_radius(),
-    );
-    let resp = ui.checkbox(checked, label);
-    let w = &mut ui.visuals_mut().widgets;
-    w.noninteractive.corner_radius = prev[0];
-    w.inactive.corner_radius = prev[1];
-    w.hovered.corner_radius = prev[2];
-    w.active.corner_radius = prev[3];
-    w.open.corner_radius = prev[4];
-    resp
-}
+    const BOX_SIZE: f32 = 18.0;
+    const GAP: f32 = 8.0;
 
-fn set_widget_corner_radius(widgets: &mut egui::style::Widgets, radius: CornerRadius) {
-    for w in [
-        &mut widgets.noninteractive,
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
-        &mut widgets.open,
-    ] {
-        w.corner_radius = radius;
+    let widget_text: egui::WidgetText = label.into();
+    let label_str = widget_text.text().to_owned();
+    let wrap_width = (ui.available_width() - BOX_SIZE - GAP).max(40.0);
+    let galley = widget_text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        wrap_width,
+        TextStyle::Body,
+    );
+
+    let desired_size = Vec2::new(
+        BOX_SIZE + GAP + galley.size().x,
+        BOX_SIZE.max(galley.size().y).max(20.0),
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(desired_size, Sense::click());
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
     }
+
+    if ui.is_rect_visible(rect) {
+        let box_center = Pos2::new(rect.min.x + BOX_SIZE * 0.5, rect.center().y);
+        let box_rect = Rect::from_center_size(box_center, Vec2::splat(BOX_SIZE));
+        paint_animated_checkbox(
+            ui,
+            box_rect,
+            resp.id.with("cb-anim"),
+            *checked,
+            resp.hovered(),
+            palette,
+        );
+
+        let text_pos = Pos2::new(
+            rect.min.x + BOX_SIZE + GAP,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, palette.foreground);
+    }
+
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            true,
+            *checked,
+            label_str.clone(),
+        )
+    });
+    clickable_cursor(resp)
 }
 
 pub(super) const fn palette_for(mode: ThemeMode) -> Palette {
@@ -557,14 +694,57 @@ impl CenteredShadow {
     }
 }
 
-/// Returns the themed frame (popover fill, border stroke, compact padding, and
+/// Comfortable interior margin for popup and context menus.
+pub const MENU_MARGIN: Margin = Margin::symmetric(8, 8);
+
+/// Padding between a popup/context menu option container (hover highlight) and its label.
+/// Overrides `egui::menu::menu_style`'s tight `(2.0, 0.0)` default.
+pub const MENU_ITEM_PADDING: egui::Vec2 = egui::vec2(8.0, 4.0);
+
+/// Applies [`MENU_ITEM_PADDING`] inside a popup or context menu `Ui`.
+pub fn apply_menu_item_padding(ui: &mut egui::Ui) {
+    ui.spacing_mut().button_padding = MENU_ITEM_PADDING;
+}
+
+/// Opens a context menu on `response` with [`MENU_ITEM_PADDING`] applied.
+pub fn context_menu(
+    response: &egui::Response,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> Option<egui::InnerResponse<()>> {
+    response.context_menu(|ui| {
+        apply_menu_item_padding(ui);
+        add_contents(ui);
+    })
+}
+
+/// Opens a submenu button with [`MENU_ITEM_PADDING`] applied inside its popup.
+pub fn submenu_button<R>(
+    ui: &mut egui::Ui,
+    title: impl Into<egui::WidgetText>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    ui.menu_button(title, |ui| {
+        apply_menu_item_padding(ui);
+        add_contents(ui)
+    })
+}
+
+/// Comfortable interior margin for framed single-line text inputs.
+pub const TEXT_INPUT_MARGIN: Margin = Margin::symmetric(10, 6);
+
+/// Single-line `TextEdit` with comfortable interior padding for framed inputs.
+pub fn text_input<'a>(text: &'a mut dyn egui::TextBuffer) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text).margin(TEXT_INPUT_MARGIN)
+}
+
+/// Returns the themed frame (popover fill, border stroke, comfortable padding, and
 /// centered zero-offset drop shadow) for custom-positioned context menus.
 pub fn context_menu_frame(palette: &Palette) -> egui::Frame {
     egui::Frame::NONE
         .fill(palette.popover)
         .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(6, 5))
+        .inner_margin(Margin::symmetric(8, 7))
         .shadow(CenteredShadow::context_menu(palette.mode).into_egui())
 }
 
@@ -650,10 +830,10 @@ pub(super) fn apply_visuals(ctx: &Context, appearance: Appearance) {
         style
             .text_styles
             .insert(TextStyle::Monospace, FontId::new(13.0, geist_mono_family()));
-        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
         style.spacing.interact_size = egui::vec2(28.0, 26.0);
-        style.spacing.menu_margin = Margin::same(6);
+        style.spacing.menu_margin = MENU_MARGIN;
     });
 }
 
@@ -940,5 +1120,103 @@ mod tests {
             assert_eq!(frame.fill, palette.popover);
             assert_eq!(frame.stroke, Stroke::new(1.0_f32, palette.border));
         }
+    }
+
+    #[test]
+    fn context_menu_and_input_padding_tokens_are_applied() {
+        let ctx = Context::default();
+        apply_visuals(&ctx, Appearance::default());
+        let spacing = &ctx.style().spacing;
+        assert_eq!(spacing.button_padding, egui::vec2(10.0, 6.0));
+        assert_eq!(spacing.menu_margin, MENU_MARGIN);
+
+        let palette = Palette::for_mode(ThemeMode::Dark);
+        let frame = context_menu_frame(&palette);
+        assert_eq!(frame.inner_margin, Margin::symmetric(8, 7));
+    }
+
+    #[test]
+    fn menu_item_padding_overrides_egui_menu_style_default() {
+        let ctx = Context::default();
+        let mut observed = egui::Vec2::ZERO;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().button_padding = egui::vec2(2.0, 0.0);
+                apply_menu_item_padding(ui);
+                observed = ui.spacing().button_padding;
+            });
+        });
+        assert_eq!(observed, MENU_ITEM_PADDING);
+        assert!(observed.x > 2.0);
+        assert!(observed.y > 0.0);
+    }
+
+    #[test]
+    fn impulse_shake_oscillates_decays_and_respects_reduced_motion() {
+        let id = egui::Id::new("test-impulse-shake");
+
+        let reduced = Context::default();
+        crate::theme::configure_egui(
+            &reduced,
+            Appearance {
+                theme: ThemeMode::Light,
+                reduced_motion: true,
+            },
+        );
+        let _ = reduced.run(
+            egui::RawInput {
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ctx| {
+                ImpulseShake::trigger(ctx, id);
+                let shake = ImpulseShake::begin(ctx, id);
+                assert!(!shake.active);
+                assert_eq!(shake.offset_x, 0.0);
+            },
+        );
+
+        let anim = Context::default();
+        crate::theme::configure_egui(
+            &anim,
+            Appearance {
+                theme: ThemeMode::Light,
+                reduced_motion: false,
+            },
+        );
+        let _ = anim.run(
+            egui::RawInput {
+                time: Some(2.0),
+                ..Default::default()
+            },
+            |ctx| {
+                let idle = ImpulseShake::begin(ctx, id);
+                assert!(!idle.active);
+                assert_eq!(idle.offset_x, 0.0);
+                ImpulseShake::trigger(ctx, id);
+            },
+        );
+        let _ = anim.run(
+            egui::RawInput {
+                time: Some(2.0 + 0.28 / 12.0),
+                ..Default::default()
+            },
+            |ctx| {
+                let shake = ImpulseShake::begin(ctx, id);
+                assert!(shake.active);
+                assert!(shake.offset_x.abs() > 0.5 && shake.offset_x.abs() <= 6.0);
+            },
+        );
+        let _ = anim.run(
+            egui::RawInput {
+                time: Some(2.35),
+                ..Default::default()
+            },
+            |ctx| {
+                let done = ImpulseShake::begin(ctx, id);
+                assert!(!done.active);
+                assert_eq!(done.offset_x, 0.0);
+            },
+        );
     }
 }
