@@ -1,6 +1,6 @@
 [package]
 name = "inki"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 
 [lib]
@@ -10,6 +10,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "inki"
 path = "src/main.rs"
+required-features = ["app"]
+
+[[bin]]
+name = "inki-onboarding-debug"
+path = "src/bin/inki-onboarding-debug.rs"
 required-features = ["app"]
 
 [features]
