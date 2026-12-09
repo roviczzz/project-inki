@@ -1,106 +1,65 @@
-/// Fixed 10-variant label taxonomy matching Inki's original labels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LabelId {
-    Ui,
-    Bug,
-    Feature,
-    Documentation,
-    Refactor,
-    Performance,
-    Design,
-    Security,
-    Accessibility,
-    Testing,
+use uuid::Uuid;
+
+/// Non-empty identifier for a `Label`, preserving legacy wire keys (e.g. `"ui"`, `"bug"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LabelId(String);
+
+impl LabelId {
+    pub fn new_v4() -> Self {
+        Self(Uuid::new_v4().to_string())
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| Self(trimmed.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LabelMeta {
+/// User-editable tag definition owned by `Notebook`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
     pub id: LabelId,
-    pub wire_key: &'static str,
-    pub name: &'static str,
+    pub name: String,
     pub rgb: [u8; 3],
 }
 
-impl LabelId {
-    pub const ALL: [Self; 10] = [
-        Self::Ui,
-        Self::Bug,
-        Self::Feature,
-        Self::Documentation,
-        Self::Refactor,
-        Self::Performance,
-        Self::Design,
-        Self::Security,
-        Self::Accessibility,
-        Self::Testing,
-    ];
+/// Curated swatch palette for creating or editing tags.
+pub const LABEL_COLOR_SWATCHES: [[u8; 3]; 10] = [
+    [0xa2, 0xee, 0xef],
+    [0xd7, 0x3a, 0x4a],
+    [0x0e, 0x8a, 0x16],
+    [0x53, 0x4c, 0xb3],
+    [0xfc, 0xca, 0x42],
+    [0xfb, 0xca, 0x04],
+    [0xd8, 0x76, 0xe3],
+    [0x6a, 0x73, 0x7d],
+    [0x00, 0x52, 0xcc],
+    [0x00, 0x86, 0x72],
+];
 
-    pub const fn meta(self) -> LabelMeta {
-        match self {
-            Self::Ui => LabelMeta {
-                id: self,
-                wire_key: "ui",
-                name: "UI Enhancement",
-                rgb: [0xa2, 0xee, 0xef],
-            },
-            Self::Bug => LabelMeta {
-                id: self,
-                wire_key: "bug",
-                name: "Bug",
-                rgb: [0xd7, 0x3a, 0x4a],
-            },
-            Self::Feature => LabelMeta {
-                id: self,
-                wire_key: "feature",
-                name: "Feature",
-                rgb: [0x0e, 0x8a, 0x16],
-            },
-            Self::Documentation => LabelMeta {
-                id: self,
-                wire_key: "documentation",
-                name: "Documentation",
-                rgb: [0x53, 0x4c, 0xb3],
-            },
-            Self::Refactor => LabelMeta {
-                id: self,
-                wire_key: "refactor",
-                name: "Refactor",
-                rgb: [0xfc, 0xca, 0x42],
-            },
-            Self::Performance => LabelMeta {
-                id: self,
-                wire_key: "performance",
-                name: "Performance",
-                rgb: [0xfb, 0xca, 0x04],
-            },
-            Self::Design => LabelMeta {
-                id: self,
-                wire_key: "design",
-                name: "Design",
-                rgb: [0xd8, 0x76, 0xe3],
-            },
-            Self::Security => LabelMeta {
-                id: self,
-                wire_key: "security",
-                name: "Security",
-                rgb: [0x6a, 0x73, 0x7d],
-            },
-            Self::Accessibility => LabelMeta {
-                id: self,
-                wire_key: "accessibility",
-                name: "Accessibility",
-                rgb: [0x00, 0x52, 0xcc],
-            },
-            Self::Testing => LabelMeta {
-                id: self,
-                wire_key: "testing",
-                name: "Testing",
-                rgb: [0x00, 0x86, 0x72],
-            },
-        }
-    }
-
-    pub fn from_wire(raw: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|l| l.meta().wire_key == raw)
-    }
+/// Default 10-tag taxonomy matching Inki's original labels for first-time/legacy migration.
+pub fn default_labels() -> Vec<Label> {
+    [
+        ("ui", "UI Enhancement", [0xa2, 0xee, 0xef]),
+        ("bug", "Bug", [0xd7, 0x3a, 0x4a]),
+        ("feature", "Feature", [0x0e, 0x8a, 0x16]),
+        ("documentation", "Documentation", [0x53, 0x4c, 0xb3]),
+        ("refactor", "Refactor", [0xfc, 0xca, 0x42]),
+        ("performance", "Performance", [0xfb, 0xca, 0x04]),
+        ("design", "Design", [0xd8, 0x76, 0xe3]),
+        ("security", "Security", [0x6a, 0x73, 0x7d]),
+        ("accessibility", "Accessibility", [0x00, 0x52, 0xcc]),
+        ("testing", "Testing", [0x00, 0x86, 0x72]),
+    ]
+    .into_iter()
+    .map(|(id, name, rgb)| Label {
+        id: LabelId(id.to_string()),
+        name: name.to_string(),
+        rgb,
+    })
+    .collect()
 }
