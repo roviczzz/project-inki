@@ -3,7 +3,7 @@ mod lock;
 mod transfer;
 mod wire;
 
-pub use labels::{LabelId, LabelMeta};
+pub use labels::{default_labels, Label, LabelId, LABEL_COLOR_SWATCHES};
 pub use transfer::{ExportError, ExportFormat, ExportSpec, ImportError};
 
 use crate::document::{has_image_extension, LinkKind, LinkTarget, RichDoc};
@@ -424,6 +424,7 @@ pub struct ImportedAttachment {
 pub struct Notebook {
     data_dir: std::path::PathBuf,
     folders: Vec<Folder>,
+    labels: Vec<Label>,
     notes: Vec<Note>,
     selected: Option<NoteId>,
     unlocked_folders: HashSet<FolderId>,
@@ -442,7 +443,7 @@ pub struct Notebook {
 impl Notebook {
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         let data_dir_buf = data_dir.as_ref().to_path_buf();
-        let (store, mut folders, mut notes, selected) = wire::Store::open(&data_dir_buf)?;
+        let (store, mut folders, labels, mut notes, selected) = wire::Store::open(&data_dir_buf)?;
         normalize_folder_positions(&mut folders);
         normalize_positions(&mut notes);
         let is_locked_at_open = |note: &Note| {
@@ -462,6 +463,7 @@ impl Notebook {
         Ok(Self {
             data_dir: data_dir_buf,
             folders,
+            labels,
             notes,
             selected: final_selected,
             unlocked_folders: HashSet::new(),
@@ -590,7 +592,7 @@ impl Notebook {
     }
 
     pub fn selected_id(&self) -> Option<&NoteId> {
-        self.selected.as_ref()
+        self.selected().map(Note::id)
     }
 
     pub fn last_save_error(&self) -> Option<&StoreError> {
@@ -605,6 +607,13 @@ impl Notebook {
         self.notes
             .iter()
             .any(|n| &n.id == id && !self.is_note_locked(n))
+    }
+
+    /// Returns the owning locked folder ID if `id` exists and belongs to a currently locked folder.
+    pub fn locked_folder_for_note(&self, id: &NoteId) -> Option<FolderId> {
+        let note = self.notes.iter().find(|n| &n.id == id)?;
+        let fid = note.folder_id.as_ref()?;
+        self.is_folder_locked(fid).then(|| fid.clone())
     }
 
     fn mark_note_dirty(&mut self, id: NoteId) {
@@ -626,6 +635,7 @@ impl Notebook {
                 .collect()
         };
         let folders = (full_sync || self.structure_dirty).then(|| self.folders.clone());
+        let labels = (full_sync || self.structure_dirty).then(|| self.labels.clone());
         let remove_notes = std::mem::take(&mut self.removed_notes);
         let note_order = (full_sync || self.structure_dirty)
             .then(|| self.notes.iter().map(|n| n.id.clone()).collect());
@@ -633,6 +643,7 @@ impl Notebook {
         wire::StorePatch {
             seq,
             folders,
+            labels,
             upsert_notes,
             remove_notes,
             note_order,
@@ -642,7 +653,10 @@ impl Notebook {
 
     pub fn edit_selected<R>(&mut self, f: impl FnOnce(&mut NoteDraft<'_>) -> R) -> Option<R> {
         let sel_id = self.selected.clone()?;
-        let idx = self.notes.iter().position(|n| n.id == sel_id)?;
+        let idx = self
+            .notes
+            .iter()
+            .position(|n| n.id == sel_id && !self.is_note_locked(n))?;
         let prev_title = self.notes[idx].title.clone();
         let prev_rev = self.notes[idx].body.revision();
 
@@ -695,8 +709,11 @@ impl Notebook {
         Some(id)
     }
 
-    /// Renames an existing folder; rejects blank names. Idempotent if unchanged.
+    /// Renames an existing unlocked folder; rejects blank names or locked folders. Idempotent if unchanged.
     pub fn rename_folder(&mut self, id: &FolderId, name: &str) -> bool {
+        if self.is_folder_locked(id) {
+            return false;
+        }
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return false;
@@ -713,8 +730,11 @@ impl Notebook {
         true
     }
 
-    /// Idempotently sets or clears a folder's custom color; persists synchronously.
+    /// Idempotently sets or clears an unlocked folder's custom color; persists synchronously.
     pub fn set_folder_color(&mut self, id: &FolderId, color: Option<FolderColor>) -> bool {
+        if self.is_folder_locked(id) {
+            return false;
+        }
         let Some(folder) = self.folders.iter_mut().find(|f| &f.id == id) else {
             return false;
         };
@@ -757,8 +777,12 @@ impl Notebook {
         true
     }
 
-    /// Idempotently assigns (`Some(fid)`) or removes (`None`) a note's folder; rejects unknown `FolderId`s.
+    /// Idempotently assigns (`Some(fid)`) or removes (`None`) an accessible note's folder;
+    /// rejects unknown `FolderId`s and refuses to move notes that are currently in a locked folder.
     pub fn assign_note_folder(&mut self, note_id: &NoteId, folder_id: Option<&FolderId>) -> bool {
+        if !self.is_note_accessible(note_id) {
+            return false;
+        }
         if let Some(fid) = folder_id {
             if self.folder(fid).is_none() {
                 return false;
@@ -806,12 +830,14 @@ impl Notebook {
             .unwrap_or_else(default_note_title);
 
         let mut dedup_labels = Vec::new();
-        for &l in labels {
-            if !dedup_labels.contains(&l) {
-                dedup_labels.push(l);
+        for l in labels {
+            if !dedup_labels.contains(l) {
+                dedup_labels.push(l.clone());
             }
         }
-        let valid_folder_id = folder_id.filter(|fid| self.folder(fid).is_some()).cloned();
+        let valid_folder_id = folder_id
+            .filter(|fid| self.folder(fid).is_some() && !self.is_folder_locked(fid))
+            .cloned();
 
         let cached_preview = body.preview(MAX_CACHED_PREVIEW_CHARS);
         let pos = self.notes.len();
@@ -863,6 +889,9 @@ impl Notebook {
     }
 
     pub fn rename_note(&mut self, id: &NoteId, title: &str) -> bool {
+        if !self.is_note_accessible(id) {
+            return false;
+        }
         let trimmed = title.trim();
         if trimmed.is_empty() {
             return false;
@@ -880,14 +909,83 @@ impl Notebook {
         true
     }
 
-    pub fn toggle_label(&mut self, id: &NoteId, label: LabelId) -> bool {
+    pub fn labels(&self) -> &[Label] {
+        &self.labels
+    }
+
+    pub fn label(&self, id: &LabelId) -> Option<&Label> {
+        self.labels.iter().find(|l| &l.id == id)
+    }
+
+    pub fn create_label(&mut self, name: &str, rgb: [u8; 3]) -> Option<LabelId> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let id = LabelId::new_v4();
+        self.labels.push(Label {
+            id: id.clone(),
+            name: trimmed.to_string(),
+            rgb,
+        });
+        self.structure_dirty = true;
+        let _ = self.flush();
+        Some(id)
+    }
+
+    pub fn update_label(&mut self, id: &LabelId, name: &str, rgb: [u8; 3]) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(label) = self.labels.iter_mut().find(|l| &l.id == id) else {
+            return false;
+        };
+        if label.name == trimmed && label.rgb == rgb {
+            return true;
+        }
+        label.name = trimmed.to_string();
+        label.rgb = rgb;
+        self.structure_dirty = true;
+        let _ = self.flush();
+        true
+    }
+
+    pub fn delete_label(&mut self, id: &LabelId) -> bool {
+        let Some(idx) = self.labels.iter().position(|l| &l.id == id) else {
+            return false;
+        };
+        self.labels.remove(idx);
+        let mut modified_notes = Vec::new();
+        for note in &mut self.notes {
+            let before = note.labels.len();
+            note.labels.retain(|l| l != id);
+            if note.labels.len() != before {
+                modified_notes.push(note.id.clone());
+            }
+        }
+        for nid in modified_notes {
+            self.mark_note_dirty(nid);
+        }
+        self.structure_dirty = true;
+        let _ = self.flush();
+        true
+    }
+
+    pub fn toggle_label(&mut self, id: &NoteId, label: &LabelId) -> bool {
+        if !self.is_note_accessible(id) {
+            return false;
+        }
+        let label_exists = self.labels.iter().any(|l| &l.id == label);
         let Some(note) = self.notes.iter_mut().find(|n| &n.id == id) else {
             return false;
         };
-        if let Some(pos) = note.labels.iter().position(|l| *l == label) {
+        if let Some(pos) = note.labels.iter().position(|l| l == label) {
             note.labels.remove(pos);
+        } else if label_exists {
+            note.labels.push(label.clone());
         } else {
-            note.labels.push(label);
+            return false;
         }
         note.updated_at_ms = now_epoch_ms().max(note.created_at_ms);
         self.mark_note_dirty(id.clone());
@@ -896,6 +994,9 @@ impl Notebook {
     }
 
     pub fn delete_note(&mut self, id: &NoteId) -> bool {
+        if !self.is_note_accessible(id) {
+            return false;
+        }
         let _ = self.flush();
         let Some(idx) = self.notes.iter().position(|n| &n.id == id) else {
             return false;
@@ -925,6 +1026,9 @@ impl Notebook {
     }
 
     pub fn duplicate_note(&mut self, id: &NoteId) -> Option<NoteId> {
+        if !self.is_note_accessible(id) {
+            return None;
+        }
         let _ = self.flush();
         let idx = self.notes.iter().position(|n| &n.id == id)?;
         let src = self.notes[idx].clone();
@@ -1084,7 +1188,7 @@ impl Notebook {
         true
     }
 
-    /// Sets an initial passcode on an unprotected folder; keeps folder unlocked in current session.
+    /// Sets an initial passcode on an unprotected folder and immediately locks it.
     pub fn set_folder_passcode(&mut self, id: &FolderId, passcode: &str) -> Result<(), LockError> {
         let idx = self
             .folders
@@ -1097,7 +1201,9 @@ impl Notebook {
         let hash = PasscodeHash::create(passcode)?;
         let _ = self.flush();
         self.folders[idx].lock = Some(hash);
-        self.unlocked_folders.insert(id.clone());
+        self.unlocked_folders.remove(id);
+        self.clear_selected_if_locked();
+        self.visibility_epoch = self.visibility_epoch.wrapping_add(1);
         self.structure_dirty = true;
         let _ = self.flush();
         Ok(())
@@ -1200,6 +1306,10 @@ impl Notebook {
             .is_some_and(|n| self.is_note_locked(n));
         if locked_sel {
             self.selected = None;
+            self.selection_dirty = true;
+            if self.dirty_deadline.is_none() {
+                self.dirty_deadline = Some(Instant::now() + SAVE_DEBOUNCE);
+            }
         }
     }
 
@@ -1224,8 +1334,10 @@ impl Notebook {
 
         if now >= self.next_poll_at {
             self.next_poll_at = now + EXTERNAL_POLL_INTERVAL;
-            if let Some((ext_folders, ext_notes, ext_sel)) = self.store.check_external_update() {
-                self.merge_external(ext_folders, ext_notes, ext_sel);
+            if let Some((ext_folders, ext_labels, ext_notes, ext_sel)) =
+                self.store.check_external_update()
+            {
+                self.merge_external(ext_folders, ext_labels, ext_notes, ext_sel);
                 return TickOutcome::MergedExternal;
             }
         }
@@ -1304,7 +1416,7 @@ impl Notebook {
             .to_ascii_lowercase();
 
         let created_ids = if ext == "json" {
-            let (_folders, parsed, _) = wire::parse_import_json(raw);
+            let (_folders, _labels, parsed, _) = wire::parse_import_json(raw);
             if parsed.is_empty() {
                 return Err(ImportError::EmptyBackup);
             }
@@ -1314,7 +1426,7 @@ impl Notebook {
                 note.id = fresh_id.clone();
                 note.position = self.notes.len();
                 if let Some(ref fid) = note.folder_id {
-                    if self.folder(fid).is_none() {
+                    if self.folder(fid).is_none() || self.is_folder_locked(fid) {
                         note.folder_id = None;
                     }
                 }
@@ -1381,7 +1493,7 @@ impl Notebook {
         };
 
         normalize_positions(&mut self.notes);
-        if let Some(first) = created_ids.first() {
+        if let Some(first) = created_ids.iter().find(|id| self.is_note_accessible(id)) {
             self.selected = Some(first.clone());
             self.selection_dirty = true;
         }
@@ -1396,6 +1508,7 @@ impl Notebook {
     fn merge_external(
         &mut self,
         mut ext_folders: Vec<Folder>,
+        ext_labels: Vec<Label>,
         mut ext_notes: Vec<Note>,
         ext_sel: Option<NoteId>,
     ) {
@@ -1439,6 +1552,7 @@ impl Notebook {
             matches!((old_lock, new_lock), (Some(a), Some(b)) if a == b)
         });
         self.folders = ext_folders;
+        self.labels = ext_labels;
         self.notes = ext_notes;
         let is_accessible = |id: &NoteId| {
             self.notes
@@ -1454,8 +1568,12 @@ impl Notebook {
             });
         }
         self.visibility_epoch = self.visibility_epoch.wrapping_add(1);
-        self.store
-            .reset_mirror_async(&self.folders, &self.notes, self.selected.as_ref());
+        self.store.reset_mirror_async(
+            &self.folders,
+            &self.labels,
+            &self.notes,
+            self.selected.as_ref(),
+        );
     }
 }
 
@@ -1603,7 +1721,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut book = Notebook::open(dir.path()).unwrap();
 
-        let id = book.add_note(Some("  Checklist  "), RichDoc::empty(), &[LabelId::Feature]);
+        let feature_label = LabelId::parse("feature").unwrap();
+        let id = book.add_note(Some("  Checklist  "), RichDoc::empty(), &[feature_label]);
         assert_eq!(book.selected().unwrap().title(), "Checklist");
 
         book.edit_selected(|draft| {
@@ -1805,12 +1924,12 @@ mod tests {
             book.set_folder_passcode(&secret_dir, "   "),
             Err(LockError::EmptyPasscode)
         );
+        let epoch_before = book.visibility_epoch();
         book.set_folder_passcode(&secret_dir, "pass-1").unwrap();
-        assert!(!book.is_folder_locked(&secret_dir));
 
-        // Locking hides member notes from notes(), selected(), select_note(), export_note(), export_all(), and delete_folder().
-        assert!(book.lock_folder(&secret_dir));
+        // Setting a passcode immediately locks the folder and hides member notes from every read/write path.
         assert!(book.is_folder_locked(&secret_dir));
+        assert_ne!(book.visibility_epoch(), epoch_before);
         assert_eq!(
             book.notes()
                 .iter()
@@ -1819,7 +1938,22 @@ mod tests {
             vec![public_note.clone()]
         );
         assert_eq!(book.selected_id(), None);
+        assert!(book.selected().is_none());
+        assert!(book.edit_selected(|_| ()).is_none());
+        assert_eq!(
+            book.locked_folder_for_note(&secret_note),
+            Some(secret_dir.clone())
+        );
+        assert_eq!(book.locked_folder_for_note(&public_note), None);
         assert!(!book.select_note(Some(&secret_note)));
+        assert!(!book.assign_note_folder(&secret_note, None));
+        assert!(!book.rename_note(&secret_note, "Tampered"));
+        let bug_label = LabelId::parse("bug").unwrap();
+        assert!(!book.toggle_label(&secret_note, &bug_label));
+        assert!(!book.delete_note(&secret_note));
+        assert!(book.duplicate_note(&secret_note).is_none());
+        assert!(!book.rename_folder(&secret_dir, "Renamed"));
+        assert!(!book.set_folder_color(&secret_dir, Some(FolderColor::Coral)));
         assert!(!book.delete_folder(&secret_dir));
         assert!(matches!(
             book.export_note(&secret_note, ExportFormat::Markdown),
@@ -1829,14 +1963,24 @@ mod tests {
         assert!(!exported.contains("Secret Note"));
         assert!(exported.contains("Public"));
 
-        // Wrong passcode fails; correct passcode unlocks and allows change/remove.
+        // Wrong passcode fails; correct passcode unlocks and allows access & re-locking.
         assert_eq!(
             book.unlock_folder(&secret_dir, "wrong"),
             Err(LockError::WrongPasscode)
         );
         book.unlock_folder(&secret_dir, "pass-1").unwrap();
+        assert!(!book.is_folder_locked(&secret_dir));
         assert!(book.select_note(Some(&secret_note)));
+        assert_eq!(book.selected_id(), Some(&secret_note));
         assert_eq!(book.notes().len(), 2);
+
+        // Explicitly re-locking hides notes and clears selection again.
+        assert!(book.lock_folder(&secret_dir));
+        assert!(book.is_folder_locked(&secret_dir));
+        assert_eq!(book.selected_id(), None);
+        assert_eq!(book.notes().len(), 1);
+        book.unlock_folder(&secret_dir, "pass-1").unwrap();
+        assert!(book.select_note(Some(&secret_note)));
 
         book.change_folder_passcode(&secret_dir, "pass-1", "pass-2")
             .unwrap();
@@ -1855,5 +1999,81 @@ mod tests {
             .remove_folder_passcode(&secret_dir, "pass-2")
             .unwrap();
         assert!(!reopened.folder(&secret_dir).unwrap().is_protected());
+    }
+
+    #[test]
+    fn locked_folder_blocks_add_note_and_json_import_into_locked_folder() {
+        let dir = tempdir().unwrap();
+        let mut book = Notebook::open(dir.path()).unwrap();
+        let locked_dir = book.create_folder("Vault").unwrap();
+        book.set_folder_passcode(&locked_dir, "1234").unwrap();
+        assert!(book.is_folder_locked(&locked_dir));
+
+        let added =
+            book.add_note_in_folder(Some("New Note"), RichDoc::empty(), &[], Some(&locked_dir));
+        assert_eq!(book.selected_id(), Some(&added));
+        assert_eq!(book.selected().unwrap().folder_id(), None);
+
+        let json = format!(
+            r#"{{
+                "folders": [{{ "id": "{}", "name": "Vault", "createdAt": 1, "position": 0 }}],
+                "notes": [{{
+                    "id": "imp-1",
+                    "title": "Imported",
+                    "content": "<p>hello</p>",
+                    "createdAt": 1,
+                    "updatedAt": 1,
+                    "position": 0,
+                    "labels": [],
+                    "folderId": "{}"
+                }}]
+            }}"#,
+            locked_dir.as_str(),
+            locked_dir.as_str()
+        );
+        let imported = book.import_bytes("backup.json", json.as_bytes()).unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(book.selected_id(), Some(&imported[0]));
+        assert_eq!(book.selected().unwrap().folder_id(), None);
+    }
+
+    #[test]
+    fn labels_crud_cascading_delete_and_persistence_roundtrip() {
+        let dir = tempdir().unwrap();
+        let mut book = Notebook::open(dir.path()).unwrap();
+        assert_eq!(book.labels().len(), 10);
+
+        // Create a custom tag and attach it to a note.
+        let custom_id = book
+            .create_label("  Urgent  ", [0xff, 0x33, 0x22])
+            .expect("custom label created");
+        assert_eq!(book.label(&custom_id).unwrap().name, "Urgent");
+        assert_eq!(book.label(&custom_id).unwrap().rgb, [0xff, 0x33, 0x22]);
+
+        let note_id = book.add_note(Some("Triage"), RichDoc::empty(), &[]);
+        assert!(book.toggle_label(&note_id, &custom_id));
+        assert!(book.selected().unwrap().labels().contains(&custom_id));
+
+        // Update tag name and color.
+        assert!(book.update_label(&custom_id, "Critical", [0xaa, 0x11, 0x99]));
+        assert_eq!(book.label(&custom_id).unwrap().name, "Critical");
+        assert_eq!(book.label(&custom_id).unwrap().rgb, [0xaa, 0x11, 0x99]);
+
+        // Reopen and verify persistence.
+        drop(book);
+        let mut reopened = Notebook::open(dir.path()).unwrap();
+        assert_eq!(reopened.label(&custom_id).unwrap().name, "Critical");
+        assert_eq!(reopened.label(&custom_id).unwrap().rgb, [0xaa, 0x11, 0x99]);
+        assert!(reopened.notes()[0].labels().contains(&custom_id));
+
+        // Delete tag and verify cascading removal from notes + persistence.
+        assert!(reopened.delete_label(&custom_id));
+        assert!(reopened.label(&custom_id).is_none());
+        assert!(!reopened.notes()[0].labels().contains(&custom_id));
+        drop(reopened);
+
+        let after_delete = Notebook::open(dir.path()).unwrap();
+        assert!(after_delete.label(&custom_id).is_none());
+        assert!(!after_delete.notes()[0].labels().contains(&custom_id));
     }
 }

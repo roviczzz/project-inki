@@ -1,7 +1,8 @@
 use super::{platform::AppSettings, UiCommand};
 use crate::notebook::{ExportFormat, NoteId, Notebook};
 use crate::theme::{
-    clickable_cursor, mod_key, FontPreference, ModalTransition, Palette, ThemeMode,
+    clickable_cursor, mod_key, paint_icon, FontPreference, Icon, ModalTransition, Palette,
+    ThemeMode,
 };
 use egui::{Align2, Color32, CornerRadius, Key, RichText, Sense, Stroke};
 
@@ -25,6 +26,7 @@ impl PaletteState {
 }
 
 struct PaletteItem {
+    icon: Icon,
     title: String,
     subtitle: String,
     command: UiCommand,
@@ -120,7 +122,7 @@ pub(super) fn show(
         .show(ctx, |ui| {
             transition.apply_content_opacity(ui);
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut state.query)
+                crate::theme::text_input(&mut state.query)
                     .desired_width(f32::INFINITY)
                     .hint_text("Type a command or search notes..."),
             );
@@ -157,6 +159,16 @@ pub(super) fn show(
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
+                                        let (icon_rect, _) = ui.allocate_exact_size(
+                                            egui::Vec2::splat(16.0),
+                                            Sense::empty(),
+                                        );
+                                        let icon_fg = if is_sel {
+                                            palette.foreground
+                                        } else {
+                                            palette.muted_foreground
+                                        };
+                                        paint_icon(ui.painter(), icon_rect, icon_fg, item.icon);
                                         ui.label(RichText::new(&item.title).strong());
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -194,21 +206,28 @@ pub(super) fn show(
 fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
     let mut items = vec![
         PaletteItem {
+            icon: Icon::NewNote,
             title: "Create New Note".to_string(),
             subtitle: format!("{}+N", mod_key()),
             command: UiCommand::NewNote,
         },
         PaletteItem {
+            icon: Icon::Import,
             title: "Import File (.md, .txt, .json)".to_string(),
             subtitle: "Action".to_string(),
             command: UiCommand::ImportFileDialog,
         },
         PaletteItem {
+            icon: Icon::Settings,
             title: "Open Application Settings".to_string(),
             subtitle: "Settings".to_string(),
             command: UiCommand::OpenSettings,
         },
         PaletteItem {
+            icon: match settings.theme_mode {
+                ThemeMode::Dark => Icon::ThemeSun,
+                ThemeMode::Light => Icon::ThemeMoon,
+            },
             title: match settings.theme_mode {
                 ThemeMode::Dark => "Switch to Light Mode".to_string(),
                 ThemeMode::Light => "Switch to Dark Mode".to_string(),
@@ -217,21 +236,24 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
             command: UiCommand::SetThemeMode(settings.theme_mode.toggled()),
         },
         PaletteItem {
+            icon: Icon::Font,
             title: format!("Display Font: {}", FontPreference::Auto.label()),
             subtitle: "Font".to_string(),
             command: UiCommand::SetFontPreference(FontPreference::Auto),
         },
         PaletteItem {
+            icon: Icon::Font,
             title: format!(
                 "Display Font: {}",
-                FontPreference::Fixed(crate::theme::DisplayFont::JetBrainsMono).label()
+                FontPreference::Fixed(crate::theme::DisplayFont::GeistMono).label()
             ),
             subtitle: "Font".to_string(),
             command: UiCommand::SetFontPreference(FontPreference::Fixed(
-                crate::theme::DisplayFont::JetBrainsMono,
+                crate::theme::DisplayFont::GeistMono,
             )),
         },
         PaletteItem {
+            icon: Icon::Font,
             title: format!(
                 "Display Font: {}",
                 FontPreference::Fixed(crate::theme::DisplayFont::Geist).label()
@@ -242,6 +264,7 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
             )),
         },
         PaletteItem {
+            icon: Icon::LineNumbers,
             title: if settings.line_numbers {
                 "Hide Line Numbers".to_string()
             } else {
@@ -251,6 +274,7 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
             command: UiCommand::SetLineNumbers(!settings.line_numbers),
         },
         PaletteItem {
+            icon: Icon::Folder,
             title: "Open Data Directory in Explorer".to_string(),
             subtitle: "Storage".to_string(),
             command: UiCommand::OpenDataDir,
@@ -260,6 +284,7 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
     for mode in super::platform::RibbonMode::ALL {
         if mode != settings.ribbon_mode {
             items.push(PaletteItem {
+                icon: Icon::Ribbon,
                 title: format!("Formatting Ribbon: {}", mode.label()),
                 subtitle: "Editor".to_string(),
                 command: UiCommand::SetRibbonMode(mode),
@@ -272,12 +297,14 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
         for fmt in ExportFormat::ALL {
             let spec = fmt.spec();
             items.push(PaletteItem {
+                icon: Icon::Export,
                 title: format!("Export Current Note as {}", spec.filter_name),
                 subtitle: format!(".{}", spec.extension),
                 command: UiCommand::ExportNote(sel_id.clone(), fmt),
             });
         }
         items.push(PaletteItem {
+            icon: Icon::Trash,
             title: "Delete Current Note".to_string(),
             subtitle: "Action".to_string(),
             command: UiCommand::RequestDelete(sel_id),
@@ -285,17 +312,20 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
     }
 
     items.push(PaletteItem {
+        icon: Icon::Export,
         title: "Export All Notes (JSON)".to_string(),
         subtitle: ".json".to_string(),
         command: UiCommand::ExportAll(ExportFormat::Json),
     });
     items.push(PaletteItem {
+        icon: Icon::Export,
         title: "Export All Notes (CSV)".to_string(),
         subtitle: ".csv".to_string(),
         command: UiCommand::ExportAll(ExportFormat::Csv),
     });
 
     items.push(PaletteItem {
+        icon: Icon::FolderPlus,
         title: "Create New Folder".to_string(),
         subtitle: "Folder".to_string(),
         command: UiCommand::BeginCreateFolder { assign_note: None },
@@ -304,15 +334,18 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
     for folder in notebook.folders() {
         if notebook.is_folder_locked(folder.id()) {
             items.push(PaletteItem {
+                icon: Icon::Unlock,
                 title: format!("Unlock Folder: {}", folder.name()),
                 subtitle: "Locked Folder".to_string(),
                 command: UiCommand::PromptFolderAuth(super::FolderAuthAction::Unlock {
                     folder_id: folder.id().clone(),
                     select_on_unlock: true,
+                    select_note: None,
                 }),
             });
         } else if folder.is_protected() {
             items.push(PaletteItem {
+                icon: Icon::Lock,
                 title: format!("Lock Folder: {}", folder.name()),
                 subtitle: "Folder".to_string(),
                 command: UiCommand::LockFolder(folder.id().clone()),
@@ -325,6 +358,7 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
         .any(|f| f.is_protected() && !notebook.is_folder_locked(f.id()))
     {
         items.push(PaletteItem {
+            icon: Icon::Lock,
             title: "Lock All Protected Folders".to_string(),
             subtitle: "Security".to_string(),
             command: UiCommand::LockAllFolders,
@@ -332,7 +366,11 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
     }
 
     for note in notebook.notes() {
-        let labels_text: Vec<&str> = note.labels().iter().map(|l| l.meta().name).collect();
+        let labels_text: Vec<&str> = note
+            .labels()
+            .iter()
+            .filter_map(|l| notebook.label(l).map(|m| m.name.as_str()))
+            .collect();
         let preview = note.preview(48);
         let subtitle = if labels_text.is_empty() {
             preview.to_string()
@@ -340,6 +378,7 @@ fn build_items(notebook: &Notebook, settings: AppSettings) -> Vec<PaletteItem> {
             format!("{} | {}", labels_text.join(", "), preview)
         };
         items.push(PaletteItem {
+            icon: Icon::Note,
             title: note.title().to_string(),
             subtitle,
             command: UiCommand::SelectNote(note.id().clone()),

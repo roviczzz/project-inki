@@ -113,14 +113,7 @@ const SETTINGS_CATALOG: &[SettingSpec] = &[
         title: "Display Font",
         description: "Choose the default typeface for note content.",
         keywords: &[
-            "font",
-            "jetbrains",
-            "mono",
-            "geist",
-            "normal",
-            "default",
-            "auto",
-            "typeface",
+            "font", "mono", "geist", "normal", "default", "auto", "typeface",
         ],
     },
     SettingSpec {
@@ -354,10 +347,15 @@ pub(super) fn show(
             let counts = section_match_counts(&tokens);
 
             if modal_w >= COMPACT_BREAKPOINT_PX {
+                const RAIL_PADDING: u8 = 8;
                 let rail_w = (modal_w * 0.27).clamp(136.0, 164.0);
                 let body_h = ui.available_height().max(120.0);
-                let (rail_frame, nav_scale) = inner_scale.container(4);
-                let rail_frame = rail_frame.fill(palette.sidebar);
+                let rail_inset = f32::from(RAIL_PADDING) * 2.0;
+                let rail_frame = egui::Frame::NONE
+                    .corner_radius(inner_scale.corner_radius())
+                    .inner_margin(Margin::same(RAIL_PADDING as i8))
+                    .fill(palette.sidebar);
+                let nav_scale = inner_scale.inset_floored(RAIL_PADDING, FrameScale::FLOOR.radius);
 
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
@@ -365,8 +363,8 @@ pub(super) fn show(
                         Layout::top_down(Align::Min),
                         |ui| {
                             rail_frame.show(ui, |ui| {
-                                ui.set_width((rail_w - 8.0).max(40.0));
-                                ui.set_min_height((body_h - 8.0).max(40.0));
+                                ui.set_width((rail_w - rail_inset).max(40.0));
+                                ui.set_min_height((body_h - rail_inset).max(40.0));
                                 show_sidebar_nav(ui, state, &counts, searching, nav_scale, palette);
                             });
                         },
@@ -768,15 +766,9 @@ fn render_setting(
 ) {
     match spec.id {
         SettingId::ThemeMode => {
-            render_dropdown_row(
-                ui,
-                spec,
-                settings.theme_mode,
-                &ThemeMode::ALL,
-                ThemeMode::label,
-                palette,
-                |mode| out_cmds.push(UiCommand::SetThemeMode(mode)),
-            );
+            render_theme_switch_row(ui, spec, settings.theme_mode, palette, |mode| {
+                out_cmds.push(UiCommand::SetThemeMode(mode));
+            });
         }
         SettingId::DisplayFont => {
             render_dropdown_row(
@@ -791,7 +783,7 @@ fn render_setting(
         }
         SettingId::ReducedMotion => {
             let mut val = settings.reduced_motion;
-            if rounded_checkbox(ui, &mut val, spec.title).changed() {
+            if rounded_checkbox(ui, &mut val, spec.title, palette).changed() {
                 out_cmds.push(UiCommand::SetReducedMotion(val));
             }
             ui.label(
@@ -813,7 +805,7 @@ fn render_setting(
         }
         SettingId::LineNumbers => {
             let mut val = settings.line_numbers;
-            if rounded_checkbox(ui, &mut val, spec.title).changed() {
+            if rounded_checkbox(ui, &mut val, spec.title, palette).changed() {
                 out_cmds.push(UiCommand::SetLineNumbers(val));
             }
             ui.label(
@@ -891,8 +883,97 @@ fn render_setting(
         }
         SettingId::AboutApp => {
             show_about_section(ui, logo_texture, palette);
+            ui.add_space(10.0);
+            let replay_btn = egui::Button::new("Replay onboarding")
+                .corner_radius(FrameScale::CONTROL.corner_radius());
+            if ui.add(replay_btn).clicked() {
+                out_cmds.push(UiCommand::OpenOnboarding);
+            }
         }
     }
+}
+
+fn render_theme_switch_row(
+    ui: &mut egui::Ui,
+    spec: &SettingSpec,
+    current: ThemeMode,
+    palette: &Palette,
+    on_toggle: impl FnOnce(ThemeMode),
+) {
+    let is_dark = current == ThemeMode::Dark;
+    let mut toggled = false;
+
+    ui.horizontal(|ui| {
+        ui.label(spec.title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme_toggle_switch(ui, is_dark, palette).clicked() {
+                toggled = true;
+            }
+            ui.label(RichText::new(current.label()).color(palette.muted_foreground));
+        });
+    });
+
+    if toggled {
+        on_toggle(current.toggled());
+    }
+
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(spec.description)
+            .small()
+            .color(palette.muted_foreground),
+    );
+}
+
+fn theme_toggle_switch(ui: &mut egui::Ui, is_dark: bool, palette: &Palette) -> egui::Response {
+    const TRACK_SIZE: Vec2 = Vec2::new(40.0, 22.0);
+    const TRACK_RADIUS: u8 = 11;
+    const THUMB_RADIUS: f32 = 8.0;
+    const THUMB_INSET: f32 = 11.0;
+
+    let (rect, resp) = ui.allocate_exact_size(TRACK_SIZE, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let duration = if ui.ctx().style().animation_time == 0.0 {
+            0.0
+        } else {
+            0.14
+        };
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("theme-switch"), is_dark, duration);
+        let radius = egui::CornerRadius::same(TRACK_RADIUS);
+        let (track_fill, track_stroke, thumb_fill) = if is_dark {
+            (
+                palette.brand_accent,
+                Stroke::new(1.0_f32, palette.brand_accent),
+                palette.brand_accent_foreground,
+            )
+        } else {
+            let stroke_color = if resp.hovered() {
+                palette.ring
+            } else {
+                palette.border
+            };
+            (
+                palette.muted,
+                Stroke::new(1.0_f32, stroke_color),
+                palette.foreground,
+            )
+        };
+        ui.painter()
+            .rect(rect, radius, track_fill, track_stroke, StrokeKind::Inside);
+        let thumb_x = egui::lerp((rect.min.x + THUMB_INSET)..=(rect.max.x - THUMB_INSET), t);
+        ui.painter().circle_filled(
+            Pos2::new(thumb_x, rect.center().y),
+            THUMB_RADIUS,
+            thumb_fill,
+        );
+    }
+
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, is_dark, "Theme")
+    });
+    clickable_cursor(resp)
 }
 
 fn render_dropdown_row<T: Copy + PartialEq>(
@@ -1138,8 +1219,9 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
+                let palette = Palette::for_mode(ThemeMode::Light);
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = rounded_checkbox(ui, &mut checked, "Test option");
+                    let _ = rounded_checkbox(ui, &mut checked, "Test option", &palette);
                     after_radius = ui.visuals().widgets.inactive.corner_radius;
                 });
             },
@@ -1240,9 +1322,84 @@ mod tests {
             FontPreference::ALL,
             [
                 FontPreference::Auto,
-                FontPreference::Fixed(crate::theme::DisplayFont::JetBrainsMono),
+                FontPreference::Fixed(crate::theme::DisplayFont::GeistMono),
                 FontPreference::Fixed(crate::theme::DisplayFont::Geist),
             ]
         );
+    }
+
+    #[test]
+    fn theme_switch_toggles_between_light_and_dark_on_click() {
+        let ctx = egui::Context::default();
+        configure_egui(&ctx, Appearance::default());
+        let palette = Palette::for_mode(ThemeMode::Light);
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 120.0)));
+        let spec = SETTINGS_CATALOG
+            .iter()
+            .find(|s| s.id == SettingId::ThemeMode)
+            .expect("ThemeMode spec must exist");
+
+        let mut switch_rect = Rect::NOTHING;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    switch_rect = theme_toggle_switch(ui, false, &palette).rect;
+                });
+            },
+        );
+        assert!(switch_rect.is_positive());
+
+        let click_pos = switch_rect.center();
+        let mut emitted = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: screen,
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let resp = theme_toggle_switch(ui, false, &palette);
+                    if resp.clicked() {
+                        emitted = Some(ThemeMode::Light.toggled());
+                    }
+                });
+            },
+        );
+        assert_eq!(emitted, Some(ThemeMode::Dark));
+
+        let mut row_toggled = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_theme_switch_row(ui, spec, ThemeMode::Dark, &palette, |m| {
+                        row_toggled = Some(m);
+                    });
+                });
+            },
+        );
+        assert_eq!(row_toggled, None);
     }
 }

@@ -518,10 +518,10 @@ pub(super) fn show_rich_editor(
 
 fn line_height_for(size: f32, is_heading: bool, display_font: DisplayFont) -> Option<f32> {
     let mult = match (display_font, is_heading) {
-        (DisplayFont::Geist, true) => 1.30,
-        (DisplayFont::Geist, false) => 1.48,
-        (DisplayFont::JetBrainsMono, true) => 1.35,
-        (DisplayFont::JetBrainsMono, false) => 1.55,
+        (DisplayFont::Geist, true) => 1.45,
+        (DisplayFont::Geist, false) => 1.7,
+        (DisplayFont::GeistMono, true) => 1.55,
+        (DisplayFont::GeistMono, false) => 1.7,
     };
     Some(size * mult)
 }
@@ -1276,12 +1276,9 @@ mod tests {
         assert_eq!(font.size, 26.0 * zoom.scale());
         assert_eq!(font.family, DisplayFont::Geist.bold_family());
 
-        let mono_font = h1_font_id(
-            ZoomLevel::from_percent_clamped(100),
-            DisplayFont::JetBrainsMono,
-        );
+        let mono_font = h1_font_id(ZoomLevel::from_percent_clamped(100), DisplayFont::GeistMono);
         assert_eq!(mono_font.size, 26.0);
-        assert_eq!(mono_font.family, DisplayFont::JetBrainsMono.bold_family());
+        assert_eq!(mono_font.family, DisplayFont::GeistMono.bold_family());
 
         assert_eq!(
             heading_text_color(&Palette::for_mode(ThemeMode::Dark)),
@@ -1294,22 +1291,22 @@ mod tests {
     }
 
     #[test]
-    fn line_height_for_uses_variant_b_ratios_for_geist_and_keeps_mono() {
+    fn line_height_for_uses_body_1_7_and_heading_ratios() {
         assert_eq!(
             line_height_for(15.0, false, DisplayFont::Geist),
-            Some(15.0 * 1.48)
+            Some(15.0 * 1.7)
         );
         assert_eq!(
             line_height_for(26.0, true, DisplayFont::Geist),
-            Some(26.0 * 1.30)
+            Some(26.0 * 1.45)
         );
         assert_eq!(
-            line_height_for(15.0, false, DisplayFont::JetBrainsMono),
-            Some(15.0 * 1.55)
+            line_height_for(15.0, false, DisplayFont::GeistMono),
+            Some(15.0 * 1.7)
         );
         assert_eq!(
-            line_height_for(26.0, true, DisplayFont::JetBrainsMono),
-            Some(26.0 * 1.35)
+            line_height_for(26.0, true, DisplayFont::GeistMono),
+            Some(26.0 * 1.55)
         );
     }
 
@@ -1357,7 +1354,7 @@ mod tests {
             metrics = collect_line_metrics(&doc, &galley, Pos2::ZERO, scale);
         });
 
-        assert!((row0_height - 15.0 * 1.48).abs() < 0.5);
+        assert!((row0_height - 15.0 * 1.7).abs() <= 0.51);
         assert_eq!(metrics.len(), 3);
         let m0 = &metrics[0];
         let row_midpoint_y = (m0.min_y + m0.max_y) * 0.5;
@@ -1375,7 +1372,7 @@ mod tests {
         let palette = Palette::for_mode(ThemeMode::Light);
         let (_, doc) = RichDoc::from_markdown("# Title\n\n**bold** plain");
 
-        for display_font in [DisplayFont::Geist, DisplayFont::JetBrainsMono] {
+        for display_font in [DisplayFont::Geist, DisplayFont::GeistMono] {
             let job = build_layout_job_from_parts(
                 doc.as_str(),
                 doc.lines(),

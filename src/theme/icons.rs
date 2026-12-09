@@ -1,4 +1,6 @@
-use super::{bold_family, clickable_cursor, semibold_family, FrameScale, Palette};
+use super::{
+    apply_menu_item_padding, bold_family, clickable_cursor, semibold_family, FrameScale, Palette,
+};
 use crate::document::FormatCommand;
 use egui::{
     epaint::PathShape, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke,
@@ -49,6 +51,10 @@ pub enum Icon {
     Paste,
     Undo,
     Redo,
+    Font,
+    Trash,
+    Note,
+    ChevronDown,
 }
 
 impl Icon {
@@ -96,6 +102,10 @@ impl Icon {
             Self::Paste => "Paste",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
+            Self::Font => "Aa",
+            Self::Trash => "Delete",
+            Self::Note => "Note",
+            Self::ChevronDown => "v",
         }
     }
 }
@@ -178,7 +188,10 @@ pub fn icon_menu_button(
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .corner_radius(FrameScale::CONTROL.corner_radius());
-        let inner = egui::menu::menu_custom_button(ui, btn, add_contents);
+        let inner = egui::menu::menu_custom_button(ui, btn, |ui| {
+            apply_menu_item_padding(ui);
+            add_contents(ui);
+        });
         let active = inner.inner.is_some();
         let rect = inner.response.rect;
         if ui.is_rect_visible(rect) {
@@ -222,7 +235,7 @@ pub fn icon_menu_row(
         shortcut,
         active,
         palette,
-        ui.available_width().max(172.0),
+        ui.available_width().clamp(160.0, 184.0),
         26.0,
         13.0,
         15.0,
@@ -246,7 +259,7 @@ pub fn icon_menu_row_compact(
         active,
         palette,
         ui.available_width().clamp(168.0, 184.0),
-        21.0,
+        22.0,
         12.0,
         13.5,
     )
@@ -757,6 +770,52 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, color: Color32, icon: Ico
             ];
             painter.add(PathShape::line(shackle, stroke));
             painter.circle_filled(pt(0.0, 2.3), 0.95 * s, color);
+        }
+        Icon::Font => {
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "Aa",
+                FontId::new(10.5 * s, semibold_family()),
+                color,
+            );
+        }
+        Icon::Trash => {
+            painter.line_segment([pt(-5.0, -3.5), pt(5.0, -3.5)], stroke);
+            painter.add(PathShape::line(
+                vec![pt(-2.0, -3.5), pt(-2.0, -5.2), pt(2.0, -5.2), pt(2.0, -3.5)],
+                stroke,
+            ));
+            painter.add(PathShape::line(
+                vec![pt(-4.0, -3.5), pt(-3.2, 5.2), pt(3.2, 5.2), pt(4.0, -3.5)],
+                stroke,
+            ));
+            painter.line_segment([pt(-1.3, -1.2), pt(-1.1, 3.2)], stroke);
+            painter.line_segment([pt(1.3, -1.2), pt(1.1, 3.2)], stroke);
+        }
+        Icon::Note => {
+            painter.add(PathShape::closed_line(
+                vec![
+                    pt(-4.5, -5.5),
+                    pt(1.5, -5.5),
+                    pt(4.5, -2.5),
+                    pt(4.5, 5.5),
+                    pt(-4.5, 5.5),
+                ],
+                stroke,
+            ));
+            painter.add(PathShape::line(
+                vec![pt(1.5, -5.5), pt(1.5, -2.5), pt(4.5, -2.5)],
+                stroke,
+            ));
+            painter.line_segment([pt(-2.5, 0.5), pt(2.5, 0.5)], stroke);
+            painter.line_segment([pt(-2.5, 2.8), pt(1.2, 2.8)], stroke);
+        }
+        Icon::ChevronDown => {
+            painter.add(PathShape::line(
+                vec![pt(-4.0, -2.0), pt(0.0, 2.5), pt(4.0, -2.0)],
+                stroke,
+            ));
         }
     }
 }

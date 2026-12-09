@@ -1,5 +1,8 @@
 use super::lock::PasscodeHash;
-use super::{Folder, FolderColor, FolderId, LabelId, Note, NoteFormat, NoteId, StoreError};
+use super::{
+    default_labels, Folder, FolderColor, FolderId, Label, LabelId, Note, NoteFormat, NoteId,
+    StoreError,
+};
 use crate::document::RichDoc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -54,9 +57,22 @@ struct StoredNote {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StoredLabel {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StoredNotebook {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     folders: Vec<StoredFolder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    labels: Option<Vec<StoredLabel>>,
     #[serde(default)]
     notes: Vec<StoredNote>,
     #[serde(default)]
@@ -73,7 +89,7 @@ pub(super) struct DirtyNotePayload {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub position: usize,
-    pub labels_wire: Vec<&'static str>,
+    pub labels_wire: Vec<String>,
     pub folder_id: Option<FolderId>,
 }
 
@@ -87,7 +103,7 @@ impl DirtyNotePayload {
             created_at_ms: n.created_at_ms(),
             updated_at_ms: n.updated_at_ms(),
             position: n.position(),
-            labels_wire: n.labels().iter().map(|l| l.meta().wire_key).collect(),
+            labels_wire: n.labels().iter().map(|l| l.as_str().to_string()).collect(),
             folder_id: n.folder_id().cloned(),
         }
     }
@@ -100,7 +116,7 @@ impl DirtyNotePayload {
             created_at: self.created_at_ms,
             updated_at: self.updated_at_ms,
             position: self.position,
-            labels: self.labels_wire.into_iter().map(str::to_string).collect(),
+            labels: self.labels_wire,
             format: Some(self.format_wire.to_string()),
             folder_id: self.folder_id.map(|id| id.as_str().to_string()),
         }
@@ -110,6 +126,7 @@ impl DirtyNotePayload {
 pub(super) struct StorePatch {
     pub seq: u64,
     pub folders: Option<Vec<Folder>>,
+    pub labels: Option<Vec<Label>>,
     pub upsert_notes: Vec<DirtyNotePayload>,
     pub remove_notes: Vec<NoteId>,
     pub note_order: Option<Vec<NoteId>>,
@@ -124,6 +141,7 @@ enum WriterMsg {
     ResetAll {
         seq: u64,
         folders: Vec<Folder>,
+        labels: Vec<Label>,
         notes: Vec<DirtyNotePayload>,
         selected: Option<NoteId>,
     },
@@ -145,11 +163,13 @@ struct WriterMirror {
 impl WriterMirror {
     fn from_initial(
         folders: &[Folder],
+        labels: &[Label],
         notes: &[Note],
         selected: Option<&NoteId>,
         raw_html_by_id: &HashMap<String, String>,
     ) -> Self {
         let stored_folders = folders.iter().map(to_stored_folder).collect();
+        let stored_labels = Some(labels.iter().map(to_stored_label).collect());
         let stored_notes: Vec<StoredNote> = notes
             .iter()
             .map(|n| StoredNote {
@@ -162,11 +182,7 @@ impl WriterMirror {
                 created_at: n.created_at_ms(),
                 updated_at: n.updated_at_ms(),
                 position: n.position(),
-                labels: n
-                    .labels()
-                    .iter()
-                    .map(|l| l.meta().wire_key.to_string())
-                    .collect(),
+                labels: n.labels().iter().map(|l| l.as_str().to_string()).collect(),
                 format: Some(n.format().wire_key().to_string()),
                 folder_id: n.folder_id().map(|id| id.as_str().to_string()),
             })
@@ -174,6 +190,7 @@ impl WriterMirror {
         let mut mirror = Self {
             notebook: StoredNotebook {
                 folders: stored_folders,
+                labels: stored_labels,
                 notes: stored_notes,
                 selected_note_id: selected.map(|id| id.as_str().to_string()),
             },
@@ -193,6 +210,9 @@ impl WriterMirror {
     fn apply_patch(&mut self, patch: StorePatch) {
         if let Some(folders) = patch.folders {
             self.notebook.folders = folders.iter().map(to_stored_folder).collect();
+        }
+        if let Some(labels) = patch.labels {
+            self.notebook.labels = Some(labels.iter().map(to_stored_label).collect());
         }
         if !patch.remove_notes.is_empty() {
             let remove_set: std::collections::HashSet<&str> =
@@ -235,11 +255,13 @@ impl WriterMirror {
     fn reset_all(
         &mut self,
         folders: Vec<Folder>,
+        labels: Vec<Label>,
         notes: Vec<DirtyNotePayload>,
         selected: Option<NoteId>,
     ) {
         self.notebook = StoredNotebook {
             folders: folders.iter().map(to_stored_folder).collect(),
+            labels: Some(labels.iter().map(to_stored_label).collect()),
             notes: notes
                 .into_iter()
                 .map(DirtyNotePayload::into_stored)
@@ -260,25 +282,38 @@ pub(super) struct Store {
     handle: Option<JoinHandle<()>>,
 }
 
-pub(super) type OpenedStore = (Store, Vec<Folder>, Vec<Note>, Option<NoteId>);
+pub(super) type ParsedNotebook = (Vec<Folder>, Vec<Label>, Vec<Note>, Option<NoteId>);
+pub(super) type OpenedStore = (Store, Vec<Folder>, Vec<Label>, Vec<Note>, Option<NoteId>);
 
 impl Store {
     pub(super) fn open(data_dir: &Path) -> Result<OpenedStore, StoreError> {
         fs::create_dir_all(data_dir)?;
         let notes_path = data_dir.join(NOTES_FILENAME);
 
-        let (folders, notes, selected, mtime, raw_html_by_id) = if notes_path.exists() {
+        let (folders, labels, notes, selected, mtime, raw_html_by_id) = if notes_path.exists() {
             let meta_mtime = fs::metadata(&notes_path).and_then(|m| m.modified()).ok();
             let raw = fs::read_to_string(&notes_path).unwrap_or_default();
             let raw_html_by_id = extract_raw_html_map(&raw);
-            let (folders, notes, sel) = parse_stored_notebook(&raw);
-            (folders, notes, sel, meta_mtime, raw_html_by_id)
+            let (folders, labels, notes, sel) = parse_stored_notebook(&raw);
+            (folders, labels, notes, sel, meta_mtime, raw_html_by_id)
         } else {
-            (Vec::new(), Vec::new(), None, None, HashMap::new())
+            (
+                Vec::new(),
+                default_labels(),
+                Vec::new(),
+                None,
+                None,
+                HashMap::new(),
+            )
         };
 
-        let mut mirror =
-            WriterMirror::from_initial(&folders, &notes, selected.as_ref(), &raw_html_by_id);
+        let mut mirror = WriterMirror::from_initial(
+            &folders,
+            &labels,
+            &notes,
+            selected.as_ref(),
+            &raw_html_by_id,
+        );
 
         let (tx, rx) = mpsc::channel::<WriterMsg>();
         let (ack_tx, ack_rx) = mpsc::channel::<WriteAck>();
@@ -311,11 +346,12 @@ impl Store {
                             WriterMsg::ResetAll {
                                 seq,
                                 folders,
+                                labels,
                                 notes,
                                 selected,
                             } => {
                                 latest_seq = latest_seq.max(seq);
-                                mirror.reset_all(folders, notes, selected);
+                                mirror.reset_all(folders, labels, notes, selected);
                             }
                             WriterMsg::Shutdown => {
                                 shutdown = true;
@@ -352,6 +388,7 @@ impl Store {
                 handle: Some(handle),
             },
             folders,
+            labels,
             notes,
             selected,
         ))
@@ -393,6 +430,7 @@ impl Store {
     pub(super) fn reset_mirror_async(
         &mut self,
         folders: &[Folder],
+        labels: &[Label],
         notes: &[Note],
         selected: Option<&NoteId>,
     ) {
@@ -401,6 +439,7 @@ impl Store {
         let _ = self.tx.send(WriterMsg::ResetAll {
             seq,
             folders: folders.to_vec(),
+            labels: labels.to_vec(),
             notes: payload_notes,
             selected: selected.cloned(),
         });
@@ -424,9 +463,7 @@ impl Store {
         (self.acked_seq, latest_err)
     }
 
-    pub(super) fn check_external_update(
-        &mut self,
-    ) -> Option<(Vec<Folder>, Vec<Note>, Option<NoteId>)> {
+    pub(super) fn check_external_update(&mut self) -> Option<ParsedNotebook> {
         let mtime = fs::metadata(&self.notes_path)
             .and_then(|m| m.modified())
             .ok()?;
@@ -476,6 +513,14 @@ fn to_stored_folder(f: &Folder) -> StoredFolder {
     }
 }
 
+fn to_stored_label(l: &Label) -> StoredLabel {
+    StoredLabel {
+        id: l.id.as_str().to_string(),
+        name: l.name.clone(),
+        rgb: l.rgb,
+    }
+}
+
 fn to_stored_note(n: &Note) -> StoredNote {
     StoredNote {
         id: n.id().as_str().to_string(),
@@ -484,11 +529,7 @@ fn to_stored_note(n: &Note) -> StoredNote {
         created_at: n.created_at_ms(),
         updated_at: n.updated_at_ms(),
         position: n.position(),
-        labels: n
-            .labels()
-            .iter()
-            .map(|l| l.meta().wire_key.to_string())
-            .collect(),
+        labels: n.labels().iter().map(|l| l.as_str().to_string()).collect(),
         format: Some(n.format().wire_key().to_string()),
         folder_id: n.folder_id().map(|id| id.as_str().to_string()),
     }
@@ -511,34 +552,62 @@ fn extract_raw_html_map(raw: &str) -> HashMap<String, String> {
     HashMap::new()
 }
 
-/// Parses `{ folders, notes, selectedNoteId }`, `Vec<StoredNote>`, or a single `StoredNote`.
-pub(super) fn parse_import_json(raw: &str) -> (Vec<Folder>, Vec<Note>, Option<NoteId>) {
+/// Parses `{ folders, labels, notes, selectedNoteId }`, `Vec<StoredNote>`, or a single `StoredNote`.
+pub(super) fn parse_import_json(raw: &str) -> ParsedNotebook {
     if let Ok(nb) = serde_json::from_str::<StoredNotebook>(raw) {
+        let has_labels = nb.labels.is_some();
         let folders = sanitize_folders(nb.folders);
-        let notes = sanitize_notes(nb.notes, &folders);
+        let labels = match nb.labels {
+            Some(raw_labels) => sanitize_labels(raw_labels),
+            None => default_labels(),
+        };
+        let notes = sanitize_notes(nb.notes, &folders, &labels);
         let sel = nb.selected_note_id.and_then(|s| NoteId::parse(&s));
-        if !notes.is_empty() || !folders.is_empty() {
-            return (folders, notes, sel);
+        if !notes.is_empty() || !folders.is_empty() || has_labels {
+            return (folders, labels, notes, sel);
         }
     }
+    let defaults = default_labels();
     if let Ok(list) = serde_json::from_str::<Vec<StoredNote>>(raw) {
-        let notes = sanitize_notes(list, &[]);
+        let notes = sanitize_notes(list, &[], &defaults);
         if !notes.is_empty() {
-            return (Vec::new(), notes, None);
+            return (Vec::new(), defaults, notes, None);
         }
     }
     if let Ok(single) = serde_json::from_str::<StoredNote>(raw) {
-        let notes = sanitize_notes(vec![single], &[]);
-        return (Vec::new(), notes, None);
+        let notes = sanitize_notes(vec![single], &[], &defaults);
+        return (Vec::new(), defaults, notes, None);
     }
-    (Vec::new(), Vec::new(), None)
+    (Vec::new(), defaults, Vec::new(), None)
 }
 
-fn parse_stored_notebook(raw: &str) -> (Vec<Folder>, Vec<Note>, Option<NoteId>) {
+fn parse_stored_notebook(raw: &str) -> ParsedNotebook {
     if raw.trim().is_empty() {
-        return (Vec::new(), Vec::new(), None);
+        return (Vec::new(), default_labels(), Vec::new(), None);
     }
     parse_import_json(raw)
+}
+
+fn sanitize_labels(raw_labels: Vec<StoredLabel>) -> Vec<Label> {
+    let mut seen = std::collections::HashSet::new();
+    raw_labels
+        .into_iter()
+        .filter_map(|sl| {
+            let name = sl.name.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let id = LabelId::parse(&sl.id).unwrap_or_else(LabelId::new_v4);
+            if !seen.insert(id.clone()) {
+                return None;
+            }
+            Some(Label {
+                id,
+                name,
+                rgb: sl.rgb,
+            })
+        })
+        .collect()
 }
 
 fn sanitize_folders(raw_folders: Vec<StoredFolder>) -> Vec<Folder> {
@@ -579,7 +648,11 @@ fn sanitize_folders(raw_folders: Vec<StoredFolder>) -> Vec<Folder> {
     folders
 }
 
-fn sanitize_notes(raw_notes: Vec<StoredNote>, folders: &[Folder]) -> Vec<Note> {
+fn sanitize_notes(
+    raw_notes: Vec<StoredNote>,
+    folders: &[Folder],
+    labels_def: &[Label],
+) -> Vec<Note> {
     let now = super::now_epoch_ms();
     let mut notes: Vec<Note> = raw_notes
         .into_iter()
@@ -598,8 +671,8 @@ fn sanitize_notes(raw_notes: Vec<StoredNote>, folders: &[Folder]) -> Vec<Note> {
             let updated = sn.updated_at.max(created);
             let mut labels = Vec::new();
             for raw_label in sn.labels {
-                if let Some(lid) = LabelId::from_wire(&raw_label) {
-                    if !labels.contains(&lid) {
+                if let Some(lid) = LabelId::parse(&raw_label) {
+                    if labels_def.iter().any(|l| l.id == lid) && !labels.contains(&lid) {
                         labels.push(lid);
                     }
                 }

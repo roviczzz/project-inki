@@ -8,8 +8,8 @@ use crate::document::{FormatCommand, InlineMarks, LineKind, LinkInsert, LinkTarg
 use crate::notebook::{ExportFormat, ImportedAttachment, NoteId, Notebook};
 use crate::theme::{
     context_menu_frame, icon_button, icon_menu_button, icon_menu_row, icon_menu_row_compact,
-    mod_key, primary_button, title_family, FontPreference, FrameScale, Icon, ModalTransition,
-    PageTransition, Palette, ZoomLevel, ZoomOp, ZoomState,
+    mod_key, primary_button, rounded_checkbox, title_family, FontPreference, FrameScale, Icon,
+    ModalTransition, PageTransition, Palette, ZoomLevel, ZoomOp, ZoomState,
 };
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, RichText, Stroke};
 use std::ops::Range;
@@ -250,7 +250,7 @@ struct EditorContextMenuState {
 struct FloatingChromeState {
     quick_bar_rect: Option<Rect>,
     ribbon_rect: Option<Rect>,
-    ribbon_overflow_open: bool,
+    ribbon_overflow_rect: Option<Rect>,
 }
 
 pub(super) struct EditorState {
@@ -494,16 +494,14 @@ pub(super) fn show(
                         ui.horizontal_wrapped(|ui| {
                             let badge_font = egui::TextStyle::Small.resolve(ui.style());
                             let pad = egui::vec2(16.0, 4.0);
-                            for label in note.labels() {
-                                let meta = label.meta();
+                            for label_id in note.labels() {
+                                let Some(meta) = notebook.label(label_id) else {
+                                    continue;
+                                };
                                 let color =
                                     Color32::from_rgb(meta.rgb[0], meta.rgb[1], meta.rgb[2]);
                                 let galley = ui.fonts(|f| {
-                                    f.layout_no_wrap(
-                                        meta.name.to_owned(),
-                                        badge_font.clone(),
-                                        color,
-                                    )
+                                    f.layout_no_wrap(meta.name.clone(), badge_font.clone(), color)
                                 });
                                 let (rect, _) = ui
                                     .allocate_exact_size(galley.size() + pad, egui::Sense::hover());
@@ -675,18 +673,20 @@ pub(super) fn show(
             note_area_rect.max.y,
         ),
     );
-    let hover_zone = state
+    let mut hover_zone = state
         .floating
         .ribbon_rect
         .map_or(dock_rect, |r| dock_rect.union(r.expand(8.0)));
+    if let Some(overflow_rect) = state.floating.ribbon_overflow_rect {
+        hover_zone = hover_zone.union(overflow_rect.expand(8.0));
+    }
     let pointer_in_zone = floating_interactive
         && ui.ctx().input(|i| {
             i.pointer
                 .hover_pos()
                 .is_some_and(|p| hover_zone.contains(p))
         });
-    let ribbon_visible =
-        ribbon_mode.is_visible(pointer_in_zone || state.floating.ribbon_overflow_open);
+    let ribbon_visible = ribbon_mode.is_visible(pointer_in_zone);
 
     if let Some(transition) = ModalTransition::begin(
         ui.ctx(),
@@ -723,10 +723,13 @@ pub(super) fn show(
                             ui,
                             zoom,
                             default_zoom,
+                            ribbon_mode,
                             sel_format,
+                            ribbon_mode == platform::RibbonMode::OnHover && !pointer_in_zone,
                             state,
                             palette,
                             &mut pending_action,
+                            out_cmds,
                         )
                     })
                     .inner
@@ -737,7 +740,9 @@ pub(super) fn show(
         state.floating.ribbon_rect = Some(ribbon_area.response.rect);
     } else {
         state.floating.ribbon_rect = None;
-        state.floating.ribbon_overflow_open = false;
+        if state.floating.ribbon_overflow_rect.take().is_some() {
+            ui.memory_mut(|m| m.close_popup());
+        }
     }
 
     if let Some(action) = pending_action {
@@ -819,10 +824,13 @@ fn show_formatting_ribbon(
     ui: &mut egui::Ui,
     zoom: &mut ZoomState,
     default_zoom: ZoomLevel,
+    ribbon_mode: platform::RibbonMode,
     sel_format: Option<crate::document::SelectionFormatState>,
+    dismiss_overflow: bool,
     state: &mut EditorState,
     palette: &Palette,
     pending_action: &mut Option<EditorAction>,
+    out_cmds: &mut Vec<UiCommand>,
 ) -> Rect {
     ui.add_space(2.0);
     ui.horizontal_wrapped(|ui| {
@@ -845,6 +853,7 @@ fn show_formatting_ribbon(
             ui.separator();
         }
 
+        state.floating.ribbon_overflow_rect = None;
         icon_menu_button(
             ui,
             "editor-more-menu",
@@ -852,17 +861,25 @@ fn show_formatting_ribbon(
             "More Formatting",
             palette,
             |ui| {
+                if dismiss_overflow {
+                    ui.close_menu();
+                    return;
+                }
+                let mut clicked_any = false;
                 for spec in EDITOR_ACTION_SPECS.iter().filter(|s| s.in_overflow) {
                     let is_active = is_action_active(spec.action, sel_format, state.pending_marks);
                     if icon_menu_row(ui, spec.icon, spec.label, None, is_active, palette).clicked()
                     {
                         *pending_action = Some(spec.action);
                         ui.close_menu();
+                        clicked_any = true;
                     }
+                }
+                if !clicked_any {
+                    state.floating.ribbon_overflow_rect = Some(ui.min_rect());
                 }
             },
         );
-        state.floating.ribbon_overflow_open = ui.memory(|m| m.any_popup_open());
 
         let avail_w = ui.available_rect_before_wrap().width();
         if avail_w >= ZOOM_CLUSTER_WIDTH + ZOOM_SEPARATOR_MARGIN {
@@ -870,7 +887,42 @@ fn show_formatting_ribbon(
         } else {
             ui.end_row();
         }
-        show_zoom_controls(ui, zoom, default_zoom, palette)
+        let zoom_rect = show_zoom_controls(ui, zoom, default_zoom, palette);
+        ui.separator();
+        icon_menu_button(
+            ui,
+            "editor-ribbon-mode-menu",
+            Icon::ChevronDown,
+            "Formatting ribbon",
+            palette,
+            |ui| {
+                if dismiss_overflow {
+                    ui.close_menu();
+                    return;
+                }
+                let mut clicked_any = false;
+                for mode in platform::RibbonMode::ALL {
+                    if icon_menu_row(
+                        ui,
+                        Icon::Ribbon,
+                        mode.label(),
+                        None,
+                        mode == ribbon_mode,
+                        palette,
+                    )
+                    .clicked()
+                    {
+                        out_cmds.push(UiCommand::SetRibbonMode(mode));
+                        ui.close_menu();
+                        clicked_any = true;
+                    }
+                }
+                if !clicked_any {
+                    state.floating.ribbon_overflow_rect = Some(ui.min_rect());
+                }
+            },
+        );
+        zoom_rect
     })
     .inner
 }
@@ -1443,6 +1495,7 @@ fn show_link_dialog(
         .inner_margin(egui::Margin::same(16));
     egui::Window::new("Insert Link")
         .id(Id::new("inki-link-modal"))
+        .title_bar(false)
         .order(egui::Order::Foreground)
         .interactable(transition.interactive)
         .collapsible(false)
@@ -1456,16 +1509,17 @@ fn show_link_dialog(
         ))
         .show(ctx, |ui| {
             transition.apply_content_opacity(ui);
+            ModalTransition::show_header(ui, "Insert Link");
             ui.label("Label");
             ui.add(
-                egui::TextEdit::singleline(&mut state.link_dialog.label)
+                crate::theme::text_input(&mut state.link_dialog.label)
                     .desired_width(f32::INFINITY)
                     .hint_text("Display text (optional)"),
             );
             ui.add_space(6.0);
             ui.label("URL or File Path");
             ui.add(
-                egui::TextEdit::singleline(&mut state.link_dialog.target)
+                crate::theme::text_input(&mut state.link_dialog.target)
                     .desired_width(f32::INFINITY)
                     .hint_text("https://... or local file/photo path"),
             );
@@ -1494,7 +1548,12 @@ fn show_link_dialog(
                 }
             });
             ui.add_space(4.0);
-            ui.checkbox(&mut state.link_dialog.is_image, "Treat as photo / image");
+            rounded_checkbox(
+                ui,
+                &mut state.link_dialog.is_image,
+                "Treat as photo / image",
+                palette,
+            );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1618,7 +1677,7 @@ fn show_empty_state(ui: &mut egui::Ui, palette: &Palette, out_cmds: &mut Vec<UiC
 mod tests {
     use super::*;
     use crate::document::RichDoc;
-    use crate::notebook::LabelId;
+    use crate::notebook::default_labels;
     use crate::theme::{configure_egui, Appearance, ThemeMode};
     use tempfile::tempdir;
 
@@ -1631,7 +1690,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut notebook = Notebook::open(dir.path()).unwrap();
         let (_, doc) = RichDoc::from_markdown(body_md);
-        notebook.add_note(Some("Prose Layout Title"), doc, &LabelId::ALL);
+        let all_label_ids: Vec<_> = default_labels().into_iter().map(|l| l.id).collect();
+        notebook.add_note(Some("Prose Layout Title"), doc, &all_label_ids);
 
         let mut state = EditorState::default();
         let mut zoom = ZoomState::new(ZoomLevel::from_percent_clamped(zoom_pct));
@@ -1786,7 +1846,8 @@ mod tests {
             let dir = tempdir().unwrap();
             let mut notebook = Notebook::open(dir.path()).unwrap();
             let (_, doc) = RichDoc::from_markdown(body_md);
-            notebook.add_note(Some("Ribbon Test Note"), doc, &LabelId::ALL);
+            let all_label_ids: Vec<_> = default_labels().into_iter().map(|l| l.id).collect();
+            notebook.add_note(Some("Ribbon Test Note"), doc, &all_label_ids);
             let ctx = egui::Context::default();
             configure_egui(&ctx, Appearance::default());
             ctx.enable_accesskit();
@@ -2781,7 +2842,7 @@ mod tests {
         let pos = h
             .ctx
             .read_response(edit_id)
-            .map(|r| Pos2::new(r.rect.min.x + 20.0, r.rect.min.y + 180.0))
+            .map(|r| Pos2::new(r.interact_rect.min.x + 20.0, r.interact_rect.center().y))
             .unwrap();
 
         run_short(

@@ -45,6 +45,8 @@ pub struct AppConfig {
     pub data_dir: Option<PathBuf>,
     /// Optional initial logical window size in points (`None` restores saved size or `1353x725`).
     pub window_size: Option<[f32; 2]>,
+    /// Force the new-user onboarding flow to open on startup regardless of saved preferences.
+    pub force_onboarding: bool,
 }
 
 #[cfg(feature = "app")]
@@ -91,10 +93,11 @@ pub fn run(config: AppConfig) -> eframe::Result {
         ..Default::default()
     };
 
+    let force_onboarding = config.force_onboarding;
     eframe::run_native(
         "Inki",
         options,
-        Box::new(move |cc| Ok(Box::new(InkiApp::with_prefs(cc, prefs)?))),
+        Box::new(move |cc| Ok(Box::new(InkiApp::with_prefs(cc, prefs, force_onboarding)?))),
     )
 }
 

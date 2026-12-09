@@ -5,8 +5,10 @@ pub use icons::{
     icon_button, icon_menu_button, icon_menu_row, icon_menu_row_compact, paint_icon, Icon,
 };
 pub use visuals::{
-    clickable_cursor, context_menu_frame, primary_button, rounded_checkbox, FrameScale,
-    ModalTransition, PageTransition, SurfaceFrame, SurfaceStyle, SurfaceTransition,
+    apply_menu_item_padding, clickable_cursor, context_menu, context_menu_frame,
+    paint_animated_checkbox, primary_button, rounded_checkbox, submenu_button, text_input,
+    FrameScale, ImpulseShake, ModalTransition, PageTransition, SurfaceFrame, SurfaceStyle,
+    SurfaceTransition, MENU_ITEM_PADDING, MENU_MARGIN, TEXT_INPUT_MARGIN,
 };
 
 use crate::document::FormatCommand;
@@ -44,41 +46,41 @@ impl ThemeMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DisplayFont {
     #[default]
-    JetBrainsMono,
+    GeistMono,
     Geist,
 }
 
 impl DisplayFont {
     pub fn regular_family(self) -> FontFamily {
         match self {
-            Self::JetBrainsMono => jetbrains_mono_family(),
+            Self::GeistMono => geist_mono_family(),
             Self::Geist => FontFamily::Proportional,
         }
     }
 
     pub fn bold_family(self) -> FontFamily {
         match self {
-            Self::JetBrainsMono => jetbrains_mono_bold_family(),
+            Self::GeistMono => geist_mono_bold_family(),
             Self::Geist => title_family(),
         }
     }
 
     pub fn inline_bold_family(self) -> FontFamily {
         match self {
-            Self::JetBrainsMono => jetbrains_mono_family(),
+            Self::GeistMono => geist_mono_semibold_family(),
             Self::Geist => semibold_family(),
         }
     }
 
     pub fn code_family(self) -> FontFamily {
         match self {
-            Self::JetBrainsMono => jetbrains_mono_family(),
+            Self::GeistMono => geist_mono_family(),
             Self::Geist => geist_mono_family(),
         }
     }
 }
 
-/// Application font policy: `Auto` uses JetBrains Mono for Markdown notes and Geist for other formats.
+/// Application font policy: `Auto` uses Geist Mono for Markdown notes and Geist for other formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FontPreference {
     #[default]
@@ -89,14 +91,14 @@ pub enum FontPreference {
 impl FontPreference {
     pub const ALL: [Self; 3] = [
         Self::Auto,
-        Self::Fixed(DisplayFont::JetBrainsMono),
+        Self::Fixed(DisplayFont::GeistMono),
         Self::Fixed(DisplayFont::Geist),
     ];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (By Format)",
-            Self::Fixed(DisplayFont::JetBrainsMono) => "JetBrains Mono",
+            Self::Auto => "Auto",
+            Self::Fixed(DisplayFont::GeistMono) => "Geist Mono",
             Self::Fixed(DisplayFont::Geist) => "Geist Sans",
         }
     }
@@ -104,10 +106,17 @@ impl FontPreference {
     pub const fn resolve(self, format: NoteFormat) -> DisplayFont {
         match self {
             Self::Auto => match format {
-                NoteFormat::Markdown => DisplayFont::JetBrainsMono,
+                NoteFormat::Markdown => DisplayFont::GeistMono,
                 NoteFormat::PlainText => DisplayFont::Geist,
             },
             Self::Fixed(font) => font,
+        }
+    }
+
+    pub fn preview_family(self) -> Option<FontFamily> {
+        match self {
+            Self::Auto => None,
+            Self::Fixed(font) => Some(font.regular_family()),
         }
     }
 }
@@ -405,6 +414,14 @@ fn build_font_definitions() -> egui::FontDefinitions {
             "geist-mono",
             include_bytes!("../../assets/fonts/GeistMono-Regular.ttf"),
         ),
+        (
+            "geist-mono-semibold",
+            include_bytes!("../../assets/fonts/GeistMono-SemiBold.ttf"),
+        ),
+        (
+            "geist-mono-bold",
+            include_bytes!("../../assets/fonts/GeistMono-Bold.ttf"),
+        ),
     ] {
         insert_font(name, bytes, geist_tweak);
     }
@@ -417,14 +434,6 @@ fn build_font_definitions() -> egui::FontDefinitions {
         (
             "instrument-sans-bold",
             include_bytes!("../../assets/fonts/InstrumentSans-Bold.ttf"),
-        ),
-        (
-            "jetbrains-mono-regular",
-            include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"),
-        ),
-        (
-            "jetbrains-mono-bold",
-            include_bytes!("../../assets/fonts/JetBrainsMono-Bold.ttf"),
         ),
     ] {
         insert_font(name, bytes, egui::FontTweak::default());
@@ -446,7 +455,7 @@ fn build_font_definitions() -> egui::FontDefinitions {
         .families
         .entry(FontFamily::Monospace)
         .or_default()
-        .insert(0, "jetbrains-mono-regular".to_owned());
+        .insert(0, "geist-mono".to_owned());
 
     let mut register_family = |family: FontFamily, primary: &str| {
         let mut list = vec![primary.to_owned()];
@@ -459,8 +468,8 @@ fn build_font_definitions() -> egui::FontDefinitions {
     register_family(title_family(), "instrument-sans-bold");
     register_family(brand_family(), "instrument-sans-semibold");
     register_family(geist_mono_family(), "geist-mono");
-    register_family(jetbrains_mono_family(), "jetbrains-mono-regular");
-    register_family(jetbrains_mono_bold_family(), "jetbrains-mono-bold");
+    register_family(geist_mono_semibold_family(), "geist-mono-semibold");
+    register_family(geist_mono_bold_family(), "geist-mono-bold");
 
     fonts
 }
@@ -497,12 +506,12 @@ pub fn geist_mono_family() -> FontFamily {
     FontFamily::Name("geist-mono".into())
 }
 
-pub fn jetbrains_mono_family() -> FontFamily {
-    FontFamily::Name("jetbrains-mono".into())
+pub fn geist_mono_semibold_family() -> FontFamily {
+    FontFamily::Name("geist-mono-semibold".into())
 }
 
-pub fn jetbrains_mono_bold_family() -> FontFamily {
-    FontFamily::Name("jetbrains-mono-bold".into())
+pub fn geist_mono_bold_family() -> FontFamily {
+    FontFamily::Name("geist-mono-bold".into())
 }
 
 pub const fn mod_key() -> &'static str {
@@ -521,7 +530,7 @@ mod tests {
     fn font_preference_resolves_markdown_vs_plain_text() {
         assert_eq!(
             FontPreference::Auto.resolve(NoteFormat::Markdown),
-            DisplayFont::JetBrainsMono
+            DisplayFont::GeistMono
         );
         assert_eq!(
             FontPreference::Auto.resolve(NoteFormat::PlainText),
@@ -532,8 +541,8 @@ mod tests {
             DisplayFont::Geist
         );
         assert_eq!(
-            FontPreference::Fixed(DisplayFont::JetBrainsMono).resolve(NoteFormat::PlainText),
-            DisplayFont::JetBrainsMono
+            FontPreference::Fixed(DisplayFont::GeistMono).resolve(NoteFormat::PlainText),
+            DisplayFont::GeistMono
         );
     }
 
@@ -578,15 +587,14 @@ mod tests {
             "geist-semibold",
             "geist-bold",
             "geist-mono",
+            "geist-mono-semibold",
+            "geist-mono-bold",
         ] {
             let tweak = fonts.font_data[name].tweak;
             assert!(
                 (tweak.y_offset_factor - 0.02).abs() < 1e-6,
                 "{name} tweak mismatch"
             );
-        }
-        for name in ["jetbrains-mono-regular", "jetbrains-mono-bold"] {
-            assert_eq!(fonts.font_data[name].tweak, egui::FontTweak::default());
         }
     }
 
@@ -612,12 +620,37 @@ mod tests {
         assert_eq!(DisplayFont::Geist.inline_bold_family(), semibold_family());
         assert_eq!(DisplayFont::Geist.bold_family(), title_family());
         assert_eq!(
-            DisplayFont::JetBrainsMono.inline_bold_family(),
-            jetbrains_mono_family()
+            DisplayFont::GeistMono.inline_bold_family(),
+            geist_mono_semibold_family()
         );
         assert_eq!(
-            DisplayFont::JetBrainsMono.bold_family(),
-            jetbrains_mono_bold_family()
+            DisplayFont::GeistMono.bold_family(),
+            geist_mono_bold_family()
+        );
+        assert_ne!(
+            DisplayFont::GeistMono.regular_family(),
+            DisplayFont::GeistMono.inline_bold_family()
+        );
+        assert_ne!(
+            DisplayFont::GeistMono.inline_bold_family(),
+            DisplayFont::GeistMono.bold_family()
+        );
+        assert_ne!(
+            DisplayFont::GeistMono.regular_family(),
+            DisplayFont::GeistMono.bold_family()
+        );
+    }
+
+    #[test]
+    fn font_preference_preview_family_matches_option_typeface() {
+        assert_eq!(FontPreference::Auto.preview_family(), None);
+        assert_eq!(
+            FontPreference::Fixed(DisplayFont::GeistMono).preview_family(),
+            Some(geist_mono_family())
+        );
+        assert_eq!(
+            FontPreference::Fixed(DisplayFont::Geist).preview_family(),
+            Some(FontFamily::Proportional)
         );
     }
 }

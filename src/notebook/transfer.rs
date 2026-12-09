@@ -89,7 +89,7 @@ pub(super) fn format_single_note(note: &Note, format: ExportFormat) -> Result<St
     match format {
         ExportFormat::Markdown => {
             let title_escaped = note.title().replace('"', "\\\"");
-            let labels_str: Vec<&str> = note.labels().iter().map(|l| l.meta().wire_key).collect();
+            let labels_str: Vec<&str> = note.labels().iter().map(|l| l.as_str()).collect();
             let mut out = format!(
                 "---\ntitle: \"{title_escaped}\"\ncreatedAt: {}\nupdatedAt: {}\n",
                 note.created_at_ms(),
@@ -147,7 +147,7 @@ pub(super) fn format_all_notes(
 fn format_csv(notes: &[Note]) -> String {
     let mut out = String::from("id,title,content,createdAt,updatedAt,position,labels\n");
     for n in notes {
-        let labels_joined: Vec<&str> = n.labels().iter().map(|l| l.meta().wire_key).collect();
+        let labels_joined: Vec<&str> = n.labels().iter().map(|l| l.as_str()).collect();
         let row = [
             csv_cell(n.id().as_str()),
             csv_cell(n.title()),
